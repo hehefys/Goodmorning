@@ -67,6 +67,9 @@ const SEC_UID = process.env.SEC_UID || 'MS4wLjABAAAAkme-Sn9GBLHkPFE6TSfhhmHbEfph
 const UA = process.env.DOUYIN_UA ||
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
 const CHROME_PATH = process.env.CHROME_PATH || '';
+// 持久化浏览器档案目录（可选）：设置后走 launchPersistentContext 复用档案里的登录态，
+// 不再需要手工粘贴 DOUYIN_COOKIE；失效时用有头浏览器打开同目录扫码即可续期。
+const USER_DATA_DIR = process.env.USER_DATA_DIR || '';
 const FETCH_MODE = (process.env.FETCH_MODE || 'auto').toLowerCase();
 const CACHE_TTL_MS = Number(process.env.CACHE_TTL_MS || 600_000);      // 10 分钟
 const HTTP_TIMEOUT_MS = Number(process.env.HTTP_TIMEOUT_MS || 12_000);
@@ -96,12 +99,28 @@ function launchOptions() {
   return o;
 }
 
+function isConnected(b) {
+  if (!b) return false;
+  // Browser 有 isConnected()；持久档案返回的是 BrowserContext，用 pages() 探活
+  if (typeof b.isConnected === 'function') return b.isConnected();
+  try { b.pages(); return true; } catch (e) { return false; }
+}
+
 async function getBrowser() {
   if (chromium === null) throw new Error('未安装 playwright/playwright-core，无法使用浏览器模式');
   if (browserPromise) {
     const b = await browserPromise.catch(() => null);
-    if (b && b.isConnected()) return b;
+    if (isConnected(b)) return b;
     browserPromise = null;
+  }
+  if (USER_DATA_DIR) {
+    // 持久档案模式：登录态由档案维护，扫码续期后无需改任何配置
+    browserPromise = chromium.launchPersistentContext(USER_DATA_DIR, launchOptions()).then(ctx => {
+      log('浏览器已启动（持久档案）', USER_DATA_DIR);
+      ctx.on('close', () => { browserPromise = null; log('WARN 浏览器已关闭，下次请求将重启'); });
+      return ctx;
+    }).catch(e => { browserPromise = null; throw e; });
+    return browserPromise;
   }
   browserPromise = chromium.launch(launchOptions()).then(b => {
     log('浏览器已启动', CHROME_PATH || '(playwright 自带 chromium)');
@@ -130,24 +149,28 @@ function withLock(fn) {
 // 用真浏览器打开博主主页，拦截抖音自己发出的作品列表响应
 async function fetchViaBrowser(secUid) {
   const browser = await getBrowser();
-  const ctx = await browser.newContext({
+  const persistent = !!USER_DATA_DIR;
+  // 持久档案返回 BrowserContext 本身（不能 newContext）；普通 Browser 每次开干净上下文
+  const ctx = persistent ? browser : await browser.newContext({
     userAgent: UA,
     viewport: { width: 1707, height: 960 },
     locale: 'zh-CN',
     timezoneId: 'Asia/Shanghai',
   });
+  let page = null;
 
   try {
-    if (COOKIE) await ctx.addCookies(parseCookieToJar(COOKIE));
+    if (!persistent && COOKIE) await ctx.addCookies(parseCookieToJar(COOKIE));
+
+    page = await ctx.newPage();
 
     // 屏蔽图片/媒体/字体/样式，只保留文档与 XHR —— 大幅提速且不影响数据
-    await ctx.route('**/*', route => {
+    // 挂在 page 上（不用 ctx.route）：持久档案复用同一 ctx，ctx 级路由会逐次累积
+    await page.route('**/*', route => {
       const t = route.request().resourceType();
       if (t === 'image' || t === 'media' || t === 'font' || t === 'stylesheet') return route.abort();
       return route.continue();
     });
-
-    const page = await ctx.newPage();
 
     let settled = false;
     let resolveFeed;
@@ -180,11 +203,15 @@ async function fetchViaBrowser(secUid) {
 
     if (!json) {
       const t = await page.title().catch(() => '');
-      throw new Error(`浏览器未捕获到作品列表（页面标题「${t}」）—— 可能加载超时或被要求人机验证`);
+      throw new Error(`浏览器未捕获到作品列表（页面标题「${t}」）—— 可能登录态失效（需重新扫码登录）或被要求人机验证`);
     }
     return mapFeedCheck(json.aweme_list, secUid);
   } finally {
-    await ctx.close().catch(() => {});
+    if (persistent) {
+      if (page) await page.close().catch(() => {});
+    } else {
+      await ctx.close().catch(() => {});
+    }
   }
 }
 
@@ -317,7 +344,8 @@ const server = http.createServer(async (req, res) => {
   if (pathname === '/' || pathname === '/health') {
     res.end(JSON.stringify({
       ok: true, service: 'dyproxy', version: VERSION, port: PORT,
-      mode: FETCH_MODE, playwright: chromium ? 'available' : 'missing'
+      mode: FETCH_MODE, playwright: chromium ? 'available' : 'missing',
+      persistent: !!USER_DATA_DIR
     }));
     return;
   }
@@ -342,6 +370,7 @@ const server = http.createServer(async (req, res) => {
 server.listen(PORT, () => {
   log(`dyproxy v${VERSION} 已启动：http://localhost:${PORT}`);
   log(`  抓取模式=${FETCH_MODE}  缓存=${CACHE_TTL_MS / 1000}s  playwright=${chromium ? 'ok' : '缺失'}`);
+  if (USER_DATA_DIR) log(`  持久档案=${USER_DATA_DIR}（忽略 DOUYIN_COOKIE，登录态以档案为准）`);
   if (FETCH_MODE === 'browser' || FETCH_MODE === 'auto') {
     getBrowser().catch(e => log('WARN 预启动浏览器失败（不影响启动，首次请求会重试）：' + e.message));
   }

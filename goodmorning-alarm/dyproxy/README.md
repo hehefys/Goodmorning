@@ -91,7 +91,8 @@
 
 | 变量 | 必填 | 说明 |
 |------|------|------|
-| `DOUYIN_COOKIE` | ✅ | 抖音网页版登录 Cookie（整串）。**过期后所有请求 502** |
+| `DOUYIN_COOKIE` | 二选一 | 抖音网页版登录 Cookie（整串）。不设 `USER_DATA_DIR` 时必填。**过期后所有请求 502** |
+| `USER_DATA_DIR` | 二选一 | 持久化 Chromium 档案目录（绝对路径）。设置后走 `launchPersistentContext` 复用档案登录态，**忽略 `DOUYIN_COOKIE`**；见「五之二」 |
 | `PORT` | ❌ | 监听端口，默认 `1200` |
 | `FETCH_MODE` | ❌ | `auto` / `browser` / `http`，默认 `auto` |
 | `CACHE_TTL_MS` | ❌ | 数据缓存时长，默认 `600000`（10 分钟）。同一博主在此时间内重复请求直接返回缓存，不会反复开浏览器 |
@@ -124,6 +125,24 @@
 
 **坑 2：别往终端里粘。** 整串 6500 字符，很多终端（尤其网页版终端）会**静默截断到 1024 字符**
 且不报错。**务必用 VS Code Remote-SSH 打开文件粘贴，或 scp 传文件**，不要在 `nano` 里直接粘。
+
+---
+
+## 五之二、持久档案模式（推荐，2026-12-20 新增）
+
+不想手工维护 6500 字符的 Cookie 串时，改用一个**已登录的 Chromium 档案目录**：
+
+```bash
+# 设置 USER_DATA_DIR 即可（.env 或环境变量）
+USER_DATA_DIR=D:/code/douyin/douyin-api/browser_data/dy_user_data_dir
+CHROME_PATH=C:/Users/Lenovo/AppData/Local/ms-playwright/chromium-1243/chrome-win64/chrome.exe
+FETCH_MODE=browser
+```
+
+- 生效方式：`getBrowser()` 改调 `chromium.launchPersistentContext(USER_DATA_DIR, ...)` 复用档案登录态，不再注入 `DOUYIN_COOKIE`；`/health` 会多返回 `"persistent": true`。
+- 扫码续期：用有头浏览器打开**同一个档案目录**登录一次即可（例如 `fetch_frames.py --login`，或 `chrome.exe --user-data-dir=<目录>` 后在页面里扫码），登录态留在档案里，dyproxy 无头复用。
+- ⚠️ **持久档案同一时刻只能被一个进程打开**：扫码前先停 dyproxy，扫完再启动，否则 `launchPersistentContext` 会报档案被占用。
+- 失效表现与 Cookie 模式一致：`/douyin/user/<sec_uid>` 返回 502「浏览器未捕获到作品列表……可能登录态失效（需重新扫码登录）」。2026-12-20 实测：扫码后抓取正常（18 条，最新一期 12-19 23:01），缓存命中毫秒级。
 
 ---
 
