@@ -13,6 +13,7 @@ import androidx.navigation.compose.rememberNavController
 import com.goodmorning.alarm.ui.guide.PermissionGuideScreen
 import com.goodmorning.alarm.ui.guide.UsageGuideScreen
 import com.goodmorning.alarm.ui.main.MainScreen
+import com.goodmorning.alarm.ui.probe.WebProbeScreen
 import com.goodmorning.alarm.ui.settings.SettingsScreen
 import com.goodmorning.alarm.ui.theme.Motion
 
@@ -22,6 +23,7 @@ object Routes {
     const val SETTINGS = "settings"
     const val PERMISSION_GUIDE = "permissionGuide"
     const val USAGE_GUIDE = "usageGuide"
+    const val WEB_PROBE = "webProbe"
 }
 
 /**
@@ -66,7 +68,13 @@ fun AppNavHost() {
             SettingsScreen(
                 onNavigateBack = { navController.popBackStack() },
                 onNavigateToGuide = { navController.navigate(Routes.PERMISSION_GUIDE) },
-                onNavigateToUsageGuide = { navController.navigate(Routes.USAGE_GUIDE) }
+                onNavigateToUsageGuide = { navController.navigate(Routes.USAGE_GUIDE) },
+                onNavigateToWebProbe = { navController.navigate(Routes.WEB_PROBE) }
+            )
+        }
+        composable(Routes.WEB_PROBE) {
+            WebProbeScreen(
+                onNavigateBack = { navController.popBackStack() }
             )
         }
         composable(Routes.PERMISSION_GUIDE) {

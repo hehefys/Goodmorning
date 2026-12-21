@@ -98,6 +98,7 @@ fun SettingsScreen(
     onNavigateBack: () -> Unit,
     onNavigateToGuide: () -> Unit,
     onNavigateToUsageGuide: () -> Unit,
+    onNavigateToWebProbe: () -> Unit = {},
     viewModel: SettingsViewModel = viewModel()
 ) {
     val uiState by viewModel.uiState.collectAsState()
@@ -655,6 +656,12 @@ fun SettingsScreen(
                     icon = Icons.AutoMirrored.Filled.Send,
                     label = stringResource(R.string.settings_export_logs),
                     onClick = { showLogExportDialog = true }
+                )
+                // 条目 3.5：WebView 抓取测试（PoC，验证手机端直抓可行性）
+                AboutRow(
+                    icon = Icons.Filled.CloudSync,
+                    label = stringResource(R.string.settings_web_probe),
+                    onClick = onNavigateToWebProbe
                 )
                 // 条目 4：版本
                 Row(
