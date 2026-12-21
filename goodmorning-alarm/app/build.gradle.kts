@@ -94,6 +94,9 @@ dependencies {
     // androidx.media：MediaSessionCompat + MediaStyle 通知（锁屏媒体大卡）
     implementation("androidx.media:media:1.7.0")
 
+    // WebView 文档起始脚本注入（本机直抓：JS hook 读 XHR/fetch 响应，浏览器自己发请求）
+    implementation("androidx.webkit:webkit:1.12.1")
+
     // 网络
     implementation(libs.okhttp)
     implementation(libs.kotlinx.serialization.json)

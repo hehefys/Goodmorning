@@ -5,10 +5,11 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.webkit.CookieManager
-import android.webkit.WebResourceRequest
-import android.webkit.WebResourceResponse
+import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import com.goodmorning.alarm.util.AppLogger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -16,39 +17,26 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import java.io.ByteArrayInputStream
-import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 /**
  * 本机直抓（方案 B2）：在 App 进程内用系统 WebView（Chromium）打开抖音博主主页，
- * 拦截页面自己发出的 `/aweme/v1/web/aweme/post/` 请求，用 WebView 自己的 Cookie 重放拿到原始 JSON。
+ * 由浏览器自己发出 `/aweme/v1/web/aweme/post/` 请求；页面里注入的 JS hook（文档起始脚本优先，
+ * 不支持时退回 onPageStarted 注入）读到响应文本后经 JavascriptInterface 回传 Native。
  *
- * 与 dyproxy 的浏览器抓取同原理：签名与设备指纹由 WebView 自己完成，不逆向任何算法。
- * 登录态保存在 App 的 WebView Cookie 存储（与「设置→关于→WebView 抓取测试」页面共用同一 CookieManager，
- * 在那边登录一次即可；失效后同样在那边重新登录）。
+ * 与早期"shouldInterceptRequest + OkHttp 重放"版本的区别：请求完全由 Chromium 发出（TLS/HTTP2
+ * 指纹与正常浏览一致），风控视角就是一次普通的网页浏览。
+ * 登录态保存在 App 的 WebView Cookie 存储（与「设置→关于→WebView 抓取测试」页面共用同一
+ * CookieManager，在那边登录一次即可；失效后同样在那边重新登录）。
  */
 object WebViewFeedFetcher {
 
     private const val TAG = "GMA/WebFetcher"
-    private const val FEED_PATH = "/aweme/v1/web/aweme/post/"
-    private const val DESKTOP_UA =
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) " +
-            "Chrome/131.0.0.0 Safari/537.36"
     private const val FETCH_TIMEOUT_MS = 30_000L
 
-    /** 抓取失败（超时 / 未登录 / 重放异常 / 响应异常） */
+    /** 抓取失败（超时 / 未登录 / 响应异常） */
     class FetchException(message: String) : Exception(message)
-
-    private val http: OkHttpClient = OkHttpClient.Builder()
-        .followRedirects(true)
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
-        .callTimeout(30, TimeUnit.SECONDS)
-        .build()
 
     private val lock = Mutex()
     private val main = Handler(Looper.getMainLooper())
@@ -60,6 +48,61 @@ object WebViewFeedFetcher {
         val onSuccess: (String) -> Unit,
         val onError: (String) -> Unit
     )
+
+    /** 页面 JS 调用的桥：把 feed 响应文本送回 Native（在 WebView 的 JavaBridge 线程回调） */
+    private class FeedBridge(private val onFeed: (String) -> Unit) {
+        @JavascriptInterface
+        fun onFeedResponse(json: String?) {
+            if (!json.isNullOrEmpty()) onFeed(json)
+        }
+    }
+
+    /**
+     * 注入到页面（document start / onPageStarted，幂等）：
+     * hook XHR.open/send 与 fetch，命中 feed 路径就把响应文本交给 window.__gmBridge.onFeedResponse。
+     */
+    private val HOOK_JS = """
+        (function () {
+          if (window.__gmHook) return;
+          window.__gmHook = true;
+          function send(t) {
+            try { if (t && t.length > 2 && window.__gmBridge) window.__gmBridge.onFeedResponse(t); } catch (e) {}
+          }
+          try {
+            var XO = XMLHttpRequest.prototype.open, XS = XMLHttpRequest.prototype.send;
+            XMLHttpRequest.prototype.open = function (m, u) { this.__gmUrl = String(u); return XO.apply(this, arguments); };
+            XMLHttpRequest.prototype.send = function () {
+              var x = this;
+              x.addEventListener('load', function () {
+                try {
+                  if (x.__gmUrl && x.__gmUrl.indexOf('/aweme/v1/web/aweme/post/') >= 0) {
+                    var t = '';
+                    if (x.responseType === '' || x.responseType === 'text') t = x.responseText;
+                    else if (x.responseType === 'json') t = JSON.stringify(x.response);
+                    send(t);
+                  }
+                } catch (e) {}
+              });
+              return XS.apply(this, arguments);
+            };
+          } catch (e) {}
+          try {
+            var OF = window.fetch;
+            if (OF) {
+              window.fetch = function (input, init) {
+                var u = (typeof input === 'string') ? input : (input && input.url) || '';
+                var p = OF.apply(this, arguments);
+                if (u.indexOf('/aweme/v1/web/aweme/post/') >= 0) {
+                  p.then(function (r) {
+                    try { r.clone().text().then(function (t) { send(t); }); } catch (e) {}
+                  }).catch(function () {});
+                }
+                return p;
+              };
+            }
+          } catch (e) {}
+        })();
+    """.trimIndent()
 
     /**
      * 抓取指定博主主页的 feed 原始 JSON（含 aweme_list）。
@@ -83,7 +126,7 @@ object WebViewFeedFetcher {
                     cont.invokeOnCancellation {
                         main.post { if (pending === p) pending = null }
                     }
-                    AppLogger.i(TAG, "加载博主主页：${secUid.take(16)}…")
+                    AppLogger.i(TAG, "加载博主主页（JS 抓取）：${secUid.take(16)}…")
                     webView?.loadUrl("https://www.douyin.com/user/$secUid")
                 }
             }
@@ -108,80 +151,60 @@ object WebViewFeedFetcher {
         wv.settings.userAgentString = DESKTOP_UA
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(wv, true)
+        wv.addJavascriptInterface(FeedBridge { json -> onBridgeFeed(json) }, "__gmBridge")
+
+        // 1) 首选 document-start 脚本：在页面任何脚本之前注入（需要 WebView 支持）
+        val docStartInstalled = runCatching {
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                WebViewCompat.addDocumentStartJavaScript(
+                    wv, HOOK_JS, setOf("https://www.douyin.com", "https://*.douyin.com")
+                )
+                true
+            } else false
+        }.getOrElse {
+            AppLogger.w(TAG, "document-start 注入不可用：${it.message}")
+            false
+        }
+        AppLogger.i(TAG, "document-start 注入=${if (docStartInstalled) "ok" else "fallback(onPageStarted)"}")
+
         wv.webViewClient = object : WebViewClient() {
-            override fun shouldInterceptRequest(
-                view: WebView?, request: WebResourceRequest?
-            ): WebResourceResponse? {
-                val url = request?.url?.toString() ?: return null
-                if (!url.contains(FEED_PATH)) return null
-                return interceptFeed(url)
+            override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                super.onPageStarted(view, url, favicon)
+                injectHook(view)
+            }
+
+            override fun onPageCommitVisible(view: WebView?, url: String?) {
+                super.onPageCommitVisible(view, url)
+                injectHook(view)
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
+                super.onPageFinished(view, url)
+                injectHook(view)
                 AppLogger.i(TAG, "主页加载完成：${view?.title ?: ""}")
             }
         }
         webView = wv
     }
 
-    /**
-     * 在 WebView 的 IO 线程里同步重放 feed 请求：拿到原始 JSON 就交给等待中的协程，
-     * 同时把响应原样回给 WebView 让页面正常渲染（不打断页面自己的后续逻辑）。
-     */
-    private fun interceptFeed(url: String): WebResourceResponse? {
-        val p = pending ?: return null
-        val t0 = System.currentTimeMillis()
-        return try {
-            val cookie = CookieManager.getInstance().getCookie(url).orEmpty()
-            val rb = Request.Builder().url(url).get()
-                .header("User-Agent", DESKTOP_UA)
-                .header("Referer", "https://www.douyin.com/")
-                .header("Accept", "application/json, text/plain, */*")
-            if (cookie.isNotEmpty()) rb.header("Cookie", cookie)
-            http.newCall(rb.build()).execute().use { resp ->
-                val bytes = resp.body?.bytes() ?: ByteArray(0)
-                val text = String(bytes, Charsets.UTF_8)
-                val ms = System.currentTimeMillis() - t0
-                AppLogger.i(TAG, "feed 重放 HTTP=${resp.code} bytes=${bytes.size} ms=$ms")
-                if (resp.code == 200 && bytes.isNotEmpty()) {
-                    main.post {
-                        if (pending === p) {
-                            pending = null
-                            p.onSuccess(text)
-                        }
-                    }
-                } else {
-                    val reason = if (resp.code != 200) "HTTP ${resp.code}" else "空响应"
-                    main.post {
-                        if (pending === p) {
-                            pending = null
-                            p.onError("feed $reason（bytes=${bytes.size}，可能登录态失效）")
-                        }
-                    }
-                }
-                val headers = HashMap<String, String>()
-                resp.headers.forEach { (k, v) ->
-                    val lk = k.lowercase()
-                    if (lk != "content-encoding" && lk != "content-length" && lk != "transfer-encoding") {
-                        headers[k] = v
-                    }
-                }
-                val mime = resp.header("Content-Type")?.substringBefore(';')?.trim()
-                    ?.ifEmpty { null } ?: "application/json"
-                WebResourceResponse(
-                    mime, "utf-8", resp.code, resp.message.ifEmpty { "OK" },
-                    headers, ByteArrayInputStream(bytes)
-                )
+    private fun injectHook(view: WebView?) {
+        runCatching { view?.evaluateJavascript(HOOK_JS, null) }
+    }
+
+    /** FeedBridge 回调（JavaBridge 线程）：把响应文本交给等待中的协程 */
+    private fun onBridgeFeed(json: String) {
+        val p = pending ?: return
+        val bytes = json.length // 近似字符数，足够判断规模
+        main.post {
+            if (pending === p) {
+                pending = null
+                AppLogger.i(TAG, "feed 响应（JS 桥）：chars=$bytes")
+                p.onSuccess(json)
             }
-        } catch (e: Exception) {
-            AppLogger.w(TAG, "feed 重放异常", e)
-            main.post {
-                if (pending === p) {
-                    pending = null
-                    p.onError("feed 重放失败：${e.javaClass.simpleName}: ${e.message}")
-                }
-            }
-            null
         }
     }
+
+    private const val DESKTOP_UA =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) " +
+            "Chrome/131.0.0.0 Safari/537.36"
 }

@@ -227,7 +227,7 @@ fun WebProbeScreen(onNavigateBack: () -> Unit) {
                     .padding(horizontal = 12.dp, vertical = 6.dp)
             ) {
                 Text(
-                    "① 在下方页面点右上角「登录」→ 手机号验证码登录（一次即可，登录态存在 WebView 里）",
+                    "① 在下方页面点右上角「登录」→ 手机号验证码登录（一次即可，建议用专用小号，别用主号）",
                     fontSize = 12.sp, color = Ink900
                 )
                 Text(
