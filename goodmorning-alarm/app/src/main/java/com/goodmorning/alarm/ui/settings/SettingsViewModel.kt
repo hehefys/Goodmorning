@@ -163,6 +163,14 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    /** 本机直抓（WebView 直连抖音）开关：切换后立即同步一次验证 */
+    fun setLocalWebViewFetch(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.setLocalWebViewFetch(enabled)
+            syncNow()
+        }
+    }
+
     // ---- 播放 ----
 
     /** 设置贪睡间隔（1~30 分钟自由调节） */

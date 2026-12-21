@@ -15,6 +15,8 @@ data class Settings(
     val alarmMinute: Int = 0,
     /** RSSHub Base URL（可换自建实例） */
     val rsshubBaseUrl: String = Constants.DEFAULT_RSSHUB_BASE,
+    /** 本机直抓（方案 B2，实验）：App 内 WebView 直连抖音抓 feed，替代 HTTP 数据源 */
+    val localWebViewFetch: Boolean = false,
     /** 当前博主的抖音 sec_uid（V2 博主维度，默认内置博主） */
     val bloggerSecUid: String = Constants.SEC_UID,
     /** 当前博主展示名（V2 博主维度） */

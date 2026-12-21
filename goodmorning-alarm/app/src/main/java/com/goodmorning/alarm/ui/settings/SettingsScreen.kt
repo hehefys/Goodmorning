@@ -276,6 +276,31 @@ fun SettingsScreen(
 
             // ---- 组② 数据源 ----
             GroupCard(title = stringResource(R.string.settings_group_source), icon = Icons.Filled.CloudSync) {
+                // 条目 0：本机直抓（WebView 直连抖音，无服务器）——实验
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.settings_webview_fetch_label),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Ink900
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = stringResource(R.string.settings_webview_fetch_help),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Ink60
+                        )
+                    }
+                    Switch(
+                        checked = uiState.settings.localWebViewFetch,
+                        onCheckedChange = { viewModel.setLocalWebViewFetch(it) }
+                    )
+                }
+                Spacer(modifier = Modifier.height(12.dp))
+
                 // 条目 1：RSSHub 地址（沿用 V1 逻辑，随新主题）
                 Text(
                     text = stringResource(R.string.settings_rsshub_url_label),

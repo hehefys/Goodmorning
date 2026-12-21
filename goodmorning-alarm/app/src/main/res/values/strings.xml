@@ -54,6 +54,8 @@
     <string name="settings_usage_guide">使用说明</string>
     <string name="settings_export_logs">导出运行日志</string>
     <string name="settings_web_probe">WebView 抓取测试（PoC）</string>
+    <string name="settings_webview_fetch_label">本机直抓（WebView）</string>
+    <string name="settings_webview_fetch_help">实验：由 App 内的浏览器直接抓抖音，不经过 RSSHub / 自建代理服务器。首次使用请先在「关于 → WebView 抓取测试」里登录一次抖音。</string>
     <string name="settings_log_export_title">导出运行日志</string>
     <string name="settings_log_export_hint">勾选要导出的日志文件（可多选）</string>
     <string name="settings_log_export_empty">暂无日志文件</string>

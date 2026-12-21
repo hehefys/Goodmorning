@@ -3,12 +3,15 @@ package com.goodmorning.alarm.sync
 import android.content.Context
 import com.goodmorning.alarm.data.db.AppDatabase
 import com.goodmorning.alarm.data.db.VideoEntity
+import com.goodmorning.alarm.data.prefs.Settings
 import com.goodmorning.alarm.data.prefs.SettingsRepository
 import com.goodmorning.alarm.data.repo.CacheCleaner
+import com.goodmorning.alarm.network.DouyinFeedMapper
 import com.goodmorning.alarm.network.Http
 import com.goodmorning.alarm.network.RssFeedParser
 import com.goodmorning.alarm.network.VideoDownloader
 import com.goodmorning.alarm.network.VideoItem
+import com.goodmorning.alarm.network.WebViewFeedFetcher
 import com.goodmorning.alarm.util.AppLogger
 import com.goodmorning.alarm.util.Constants
 import com.goodmorning.alarm.util.TimeUtils
@@ -80,10 +83,14 @@ class SyncEngine(context: Context) {
 
         // feedUrl 使用当前设置的博主 secUid（V2：替代旧 Constants.SEC_UID 硬编码）
         val feedUrl = Constants.RSSHUB_ROUTE_TEMPLATE.format(baseUrl, settings.bloggerSecUid)
-        AppLogger.i(TAG, "开始同步：$feedUrl")
+        if (settings.localWebViewFetch) {
+            AppLogger.i(TAG, "开始同步（本机直抓 WebView）：secUid=${settings.bloggerSecUid.take(16)}…")
+        } else {
+            AppLogger.i(TAG, "开始同步：$feedUrl")
+        }
 
         val items: List<VideoItem> = try {
-            fetchAndParse(feedUrl)
+            fetchItems(settings, feedUrl)
         } catch (e: SyncError) {
             val code = when (e) {
                 is SyncError.Network -> "NETWORK"
@@ -213,10 +220,14 @@ class SyncEngine(context: Context) {
         val settings = settingsRepository.current()
         val baseUrl = settings.rsshubBaseUrl.trimEnd('/')
         val feedUrl = Constants.RSSHUB_ROUTE_TEMPLATE.format(baseUrl, settings.bloggerSecUid)
-        AppLogger.i(TAG, "响铃现场轻量同步（top=$n）：$feedUrl")
+        if (settings.localWebViewFetch) {
+            AppLogger.i(TAG, "响铃现场轻量同步（top=$n，本机直抓 WebView）")
+        } else {
+            AppLogger.i(TAG, "响铃现场轻量同步（top=$n）：$feedUrl")
+        }
 
         val items = try {
-            fetchAndParse(feedUrl)
+            fetchItems(settings, feedUrl)
         } catch (e: SyncError) {
             AppLogger.w(TAG, "响铃现场同步失败：${e.javaClass.simpleName}: ${e.message}")
             return@withContext false
@@ -267,6 +278,28 @@ class SyncEngine(context: Context) {
     }
 
     // ---- 内部实现 ----
+
+    /**
+     * 按当前数据源设置取 feed：
+     * - 默认：HTTP 拉取 RSSHub / 自建 dyproxy（[fetchAndParse]）；
+     * - localWebViewFetch=true：App 内 WebView 直抓抖音（方案 B2，无服务器），
+     *   原始 JSON 经 [DouyinFeedMapper] 映射为与 dyproxy 等价的 [VideoItem] 列表。
+     */
+    private suspend fun fetchItems(settings: Settings, feedUrl: String): List<VideoItem> {
+        if (!settings.localWebViewFetch) return fetchAndParse(feedUrl)
+        val raw = try {
+            WebViewFeedFetcher.fetchFeedJson(appContext, settings.bloggerSecUid)
+        } catch (e: WebViewFeedFetcher.FetchException) {
+            throw SyncError.Network(e.message ?: "WebView 抓取失败")
+        }
+        val mapped = try {
+            DouyinFeedMapper.toVideoItems(raw, settings.bloggerSecUid)
+        } catch (e: DouyinFeedMapper.FeedException) {
+            throw SyncError.Parse(e.message ?: "feed 解析失败")
+        }
+        if (mapped.isEmpty()) throw SyncError.Empty("条目为空（可能登录态失效或博主未更新）")
+        return mapped
+    }
 
     /**
      * 拉取并解析 RSS Feed。

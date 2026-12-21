@@ -34,6 +34,8 @@ class SettingsRepository(private val context: Context) {
         val ALARM_HOUR = intPreferencesKey("alarm_hour")
         val ALARM_MINUTE = intPreferencesKey("alarm_minute")
         val RSSHUB_BASE_URL = stringPreferencesKey("rsshub_base_url")
+        /** 本机直抓（WebView 直连抖音）开关 */
+        val LOCAL_WEBVIEW_FETCH = booleanPreferencesKey("local_webview_fetch")
         val SNOOZE_MINUTES = intPreferencesKey("snooze_minutes")
         val VOLUME_FADE_ENABLED = booleanPreferencesKey("volume_fade_enabled")
         val VOLUME_FADE_SECONDS = intPreferencesKey("volume_fade_seconds")
@@ -71,6 +73,7 @@ class SettingsRepository(private val context: Context) {
             alarmHour = prefs[Keys.ALARM_HOUR] ?: 7,
             alarmMinute = prefs[Keys.ALARM_MINUTE] ?: 0,
             rsshubBaseUrl = prefs[Keys.RSSHUB_BASE_URL] ?: Constants.DEFAULT_RSSHUB_BASE,
+            localWebViewFetch = prefs[Keys.LOCAL_WEBVIEW_FETCH] ?: false,
             bloggerSecUid = prefs[Keys.BLOGGER_SEC_UID] ?: Constants.SEC_UID,
             bloggerName = prefs[Keys.BLOGGER_NAME] ?: Settings.DEFAULT_BLOGGER_NAME,
             snoozeMinutes = prefs[Keys.SNOOZE_MINUTES] ?: Constants.SNOOZE_DEFAULT,
@@ -113,6 +116,11 @@ class SettingsRepository(private val context: Context) {
             it[Keys.RSSHUB_BASE_URL] =
                 if (normalized.isEmpty()) Constants.DEFAULT_RSSHUB_BASE else normalized
         }
+    }
+
+    /** 本机直抓（WebView 直连抖音）开关 */
+    suspend fun setLocalWebViewFetch(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.LOCAL_WEBVIEW_FETCH] = enabled }
     }
 
     suspend fun setSnoozeMinutes(minutes: Int) {
