@@ -815,33 +815,58 @@ class AlarmService : Service() {
                 leadJob?.cancel()
                 leadJob = null
                 startMain(path, video, settings, lastSourceLogValue)
-            } else {
-                AppLogger.i(TAG, "副音频一轮播完 → 自动重播主音频")
-                runCatching {
-                    player.playFile(
-                        File(path),
-                        settings.volumeFadeEnabled,
-                        settings.volumeFadeSeconds * 1000L
-                    )
-                }.onFailure {
-                    AppLogger.e(TAG, "副音频结束后重播失败，降级兜底", it)
-                    playFallback("重播异常: ${it.message ?: it.javaClass.simpleName}")
-                }
+                startDuckedAmbient(settings)
+                return@launch
             }
-            if (settings.ambientEnabled && settings.ambientUri.isNotBlank()) {
-                // 以压低音量重启一轮单轮副音频陪衬（主音频在播，无需再 duck）
-                // O1 加固：副音频重启失败只影响陪衬，主音频照播，不降级、不中断
+            // 第二轮及以后：与首轮 startMainWith 保持同一节奏 —— 先让副音频以正常音量
+            // 衬托 ambientLeadSeconds 秒，再起播主音频。旧实现是立即重播主音频、副音频直接
+            // 按压低音量陪衬，衬托时长被跳过（用户反馈：第二遍不执行衬托时长）。
+            AppLogger.i(
+                TAG,
+                "副音频一轮播完 → 新一轮：先以正常音量衬托 ${settings.ambientLeadSeconds}s 再重播主音频"
+            )
+            mainStarted = false
+            leadJob?.cancel()
+            leadJob = null
+            val ambientOk = if (settings.ambientEnabled && settings.ambientUri.isNotBlank()) {
                 runCatching {
                     player.startAmbient(
                         Uri.parse(settings.ambientUri),
-                        settings.ambientDuckedVolume / 100f,
+                        settings.ambientVolume / 100f,
                         settings.ambientStartMs,
                         settings.ambientEndMs,
                         loop = false
                     )
-                }.onFailure { AppLogger.w(TAG, "重启一轮副音频失败（主音频不受影响）", it) }
+                    true
+                }.onFailure { AppLogger.w(TAG, "重播衬托副音频起播失败，直接重播主音频", it) }
+                    .getOrDefault(false)
+            } else {
+                false
+            }
+            if (ambientOk && settings.ambientLeadSeconds > 0) {
+                leadJob = serviceScope.launch {
+                    delay(settings.ambientLeadSeconds * 1000L)
+                    startMain(path, video, settings, lastSourceLogValue)
+                }
+            } else {
+                // 无副音频 / 衬托时长为 0 / 副音频加载失败：立即重播主音频
+                startMain(path, video, settings, lastSourceLogValue)
             }
         }
+    }
+
+    /** 主音频起播后，以压低音量重启一轮单轮副音频陪衬（O1 加固：失败只影响陪衬、不中断主音频） */
+    private fun startDuckedAmbient(settings: Settings) {
+        if (!(settings.ambientEnabled && settings.ambientUri.isNotBlank())) return
+        runCatching {
+            player.startAmbient(
+                Uri.parse(settings.ambientUri),
+                settings.ambientDuckedVolume / 100f,
+                settings.ambientStartMs,
+                settings.ambientEndMs,
+                loop = false
+            )
+        }.onFailure { AppLogger.w(TAG, "重启一轮副音频失败（主音频不受影响）", it) }
     }
 
     // ---- 媒体会话（锁屏媒体大卡 / 系统媒体中心数据源） ----
@@ -855,7 +880,9 @@ class AlarmService : Service() {
         mediaSession = MediaSessionCompat(this, "GoodMorningAlarm").apply {
             setCallback(object : MediaSessionCompat.Callback() {
                 override fun onPlay() { handlePlayPause() }
-                override fun onPause() { handlePlayPause() }
+                // 超极岛/锁屏媒体卡上的「暂停」按钮 → 直接停止整场（用户诉求：关闭整个音频）。
+                // 只静音的暂停/继续请走通知栏按钮（ACTION_PLAY_PAUSE → handlePlayPause）。
+                override fun onPause() { handleStop() }
                 override fun onStop() { handleStop() }
                 override fun onSeekTo(pos: Long) {
                     if (!::player.isInitialized) return
@@ -872,6 +899,10 @@ class AlarmService : Service() {
     private fun playbackState(): PlaybackStateCompat {
         val paused = mediaPaused
         return PlaybackStateCompat.Builder()
+            // actions 必须保留 PLAY/PAUSE/PLAY_PAUSE —— 实测（HyperOS 超级岛）去掉后
+            // 岛上的控制按钮整个消失、只剩进度条，没法操作。超级岛上的「暂停」按钮
+            // 走的是 MediaSessionCallback.onPause，已改为「停止整场」（见 createMediaSession）；
+            // 只静音的「暂停/继续」仍走通知按钮 ACTION_PLAY_PAUSE（handlePlayPause）。
             .setActions(
                 PlaybackStateCompat.ACTION_PLAY or
                     PlaybackStateCompat.ACTION_PAUSE or
@@ -1053,6 +1084,7 @@ class AlarmService : Service() {
 
     /** 停止本次响铃：副音频即停，主音频 600ms 渐弱收尾后撤通知、注册明天闹钟、补调度同步 */
     private fun handleStop() {
+        AppLogger.i(TAG, "停止本次响铃（handleStop，渐弱收尾）")
         stopToneFallback()
         leadJob?.cancel()
         leadJob = null
