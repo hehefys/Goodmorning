@@ -52,6 +52,10 @@ class AlarmReceiver : BroadcastReceiver() {
         val slot = intent.getIntExtra(Constants.EXTRA_SYNC_SLOT, Constants.SYNC_SLOT_DAWN)
         val slotName = if (slot == Constants.SYNC_SLOT_DAWN) "00:10 清缓存直接抓" else "03:00 比对再抓"
         AppLogger.i(TAG, "定时同步到点（$slotName）")
+        // 先续期下一档（00:10 到点即排上 03:00）再去干活：万一本次抓取/下载拖得太久
+        // 被系统按广播超时掐掉，下一档闹钟也已经牢牢排上了（结束时的 finally 再覆盖一次，幂等）。
+        runCatching { SyncScheduler.scheduleNext(appContext) }
+            .onFailure { AppLogger.e(TAG, "到点即续期下一档同步失败（结束时还会再试）", it) }
         val pendingResult = goAsync()
         // 抓取+下载可能持续几十秒（WebView 抓取约 6s、下载 3 条约 10~30s）：
         // 持 PARTIAL_WAKE_LOCK 防止息屏后 CPU 休眠把网络/WebView 冻住（上限 3 分钟自动释放）
