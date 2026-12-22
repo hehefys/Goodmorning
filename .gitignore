@@ -37,6 +37,8 @@ island-test/local.properties
 
 # 打包快照（源码已在 git 中，无需留存 zip）
 *.zip
+# 例外：交接附件（v2.3.0 APK + 日志 + 截图，不含 Cookie/env）随文档入库
+!goodmorning-alarm/docs/handoff/*.zip
 
 # 部署归档产物（由 dyproxy/frp/pack.sh 生成，可随时重建）
 goodmorning-alarm/dyproxy/dist/
