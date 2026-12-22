@@ -13,6 +13,7 @@ object TimeUtils {
     private val dateOnlyFormat = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
     private val hourMinuteFormat = SimpleDateFormat("HH:mm", Locale.getDefault())
     private val dateTimeFormat = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault())
+    private val monthDayFormat = SimpleDateFormat("M月d日", Locale.getDefault())
 
     /** 本地时区自然日 yyyy-MM-dd */
     fun localDate(millis: Long = System.currentTimeMillis()): String =
@@ -54,14 +55,45 @@ object TimeUtils {
     }
 
     /**
-     * 计算下一个同步时刻：05:30、12:00、21:00 三档中较近者（严格未来）。
-     * 12:00 档覆盖博主上午发布但 05:30 尚未收录的早安视频（改善「早上播的其实是昨天」）。
+     * 内容日期（yyyy-MM-dd）：视频开头语音所说「今天是 X 月 X 日」对应的自然日。
+     *
+     * 由发布时间推导（用户 2026-12-22 确认）：
+     * - 本地发布时间 00:00–04:59（凌晨档）→ 内容日期 = 发布当天；
+     * - 其它时间（博主实测 23:00–23:28 发次日早安）→ 内容日期 = 发布日 + 1 天。
+     * 发布时间未知（<=0）返回 ""（无法判定，不参与当天命中）。
+     */
+    fun contentDate(publishTimeMillis: Long): String {
+        val cal = contentDateCalendar(publishTimeMillis) ?: return ""
+        return localDate(cal.timeInMillis)
+    }
+
+    /**
+     * 内容日期的展示/文件名形式，如「12月22日」。
+     * 下载文件名用它（`12月22日.mp4`），同步成功状态也显示它。
+     * 发布时间未知返回 ""。
+     */
+    fun contentDateLabel(publishTimeMillis: Long): String {
+        val cal = contentDateCalendar(publishTimeMillis) ?: return ""
+        return synchronized(monthDayFormat) { monthDayFormat.format(Date(cal.timeInMillis)) }
+    }
+
+    /** 按内容日期规则对发布时间做「+1 天（非凌晨档）」偏移后的 Calendar；未知返回 null */
+    private fun contentDateCalendar(publishTimeMillis: Long): Calendar? {
+        if (publishTimeMillis <= 0L) return null
+        val cal = Calendar.getInstance().apply { timeInMillis = publishTimeMillis }
+        if (cal.get(Calendar.HOUR_OF_DAY) >= Constants.CONTENT_DATE_CUTOFF_HOUR) {
+            cal.add(Calendar.DAY_OF_YEAR, 1)
+        }
+        return cal
+    }
+
+    /**
+     * 计算下一个同步时刻：00:10（直接抓）、03:00（比对再抓）两档中较近者（严格未来）。
      */
     fun nextSyncAt(now: Long = System.currentTimeMillis()): Long {
-        val morning = nextDailyAt(Constants.SYNC_HOUR_MORNING, Constants.SYNC_MINUTE_MORNING, now)
-        val noon = nextDailyAt(Constants.SYNC_HOUR_NOON, Constants.SYNC_MINUTE_NOON, now)
-        val evening = nextDailyAt(Constants.SYNC_HOUR_EVENING, Constants.SYNC_MINUTE_EVENING, now)
-        return minOf(morning, noon, evening)
+        val dawn = nextDailyAt(Constants.SYNC_HOUR_DAWN, Constants.SYNC_MINUTE_DAWN, now)
+        val check = nextDailyAt(Constants.SYNC_HOUR_CHECK, Constants.SYNC_MINUTE_CHECK, now)
+        return minOf(dawn, check)
     }
 
     /**

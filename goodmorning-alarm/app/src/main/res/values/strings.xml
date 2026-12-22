@@ -89,7 +89,7 @@
     <string name="usage_s1_title">快速上手</string>
     <string name="usage_s1_step1">① 主页点时间可直接键入（也可切表盘），打开总开关</string>
     <string name="usage_s1_step2">② 按引导页完成全部 5 项权限</string>
-    <string name="usage_s1_step3">③ 点「立即同步」验证数据源；每天 05:30 / 12:00 / 21:00 自动同步</string>
+    <string name="usage_s1_step3">③ 点「立即同步」验证数据源；每天 00:10 自动抓取，03:00 比对内容日期后补抓</string>
     <string name="usage_s2_title">权限说明</string>
     <string name="usage_s2_p1">通知权限：展示响铃通知与锁屏媒体控制卡。不开则锁屏可能收不到提醒。</string>
     <string name="usage_s2_p2">精确闹钟：保证准点响铃。不开则可能延迟数分钟。</string>
@@ -98,7 +98,7 @@
     <string name="usage_s2_p5">全屏显示通知：锁屏直接亮屏显示响铃通知与控制按钮。不开则只收到普通通知。</string>
     <string name="usage_s3_title">同步与数据源</string>
     <string name="usage_s3_p1">数据源地址指向自建代理或 RSSHub 实例；公共实例对抖音路由不稳定，报 EMPTY/PARSE 属已知现象，不影响响铃（有缓存与铃声兜底）。异常数据会被自动拦截。</string>
-    <string name="usage_s3_p2">每天 05:30 / 12:00 / 21:00 自动同步并缓存最近视频（博主常在前一晚 23 点后发次日视频，选片会自动识别）；「立即同步」可手动触发。</string>
+    <string name="usage_s3_p2">每天 00:10 先清空旧缓存再抓最新一期；03:00 比对本地内容日期，已有今天那一期就跳过、没有才补抓。下载文件与同步状态按内容日期命名（如 12月22日.mp4）。响铃时不再联网：有当天内容直接播；没有就用 30 秒空音频占位，只让副音频出声（未设置副音频则响系统铃声）。「立即同步」可手动触发。</string>
     <string name="usage_s4_title">响铃与播放控制</string>
     <string name="usage_s4_p1">闹钟响铃时，锁屏与通知栏出现媒体控制卡：暂停/继续（整场暂停，含背景音乐）、拖动进度条定位、停止、稍后提醒；暂停只静音这一声、不结束后续闹钟，暂停后 10 分钟无操作会自动结束本次响铃；贪睡后通知栏驻留下次响铃时间，可滑动清除。</string>
     <string name="usage_s4_p2">副音频衬托（可选）：响铃先循环播放你选的背景音乐温柔唤醒，衬托结束自动播放视频音频并压低背景音；播放区间与时长都能在设置里调。</string>
@@ -169,6 +169,8 @@
     <string name="notif_channel_sync_desc">视频缓存同步的结果通知（低打扰）</string>
     <string name="notif_ring_title">早安时间到</string>
     <string name="notif_ring_text">响铃中</string>
+    <string name="notif_no_today_title">今日内容未就绪</string>
+    <string name="notif_no_today_text">空音频占位中，仅播放副音频</string>
     <string name="notif_snooze_stay_text">稍后提醒中，到点再叫你</string>
     <string name="notif_action_stop">停止</string>
 

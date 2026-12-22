@@ -13,12 +13,12 @@ import com.goodmorning.alarm.util.AppLogger
 import com.goodmorning.alarm.util.Constants
 
 /**
- * WorkManager Worker：执行一次同步，结束后：
- * 1. 调 [SyncScheduler.scheduleNext] 续期下一次 05:30/21:00（自续期链）；
+ * WorkManager Worker：手动「立即同步」执行一次完整同步（00:10 / 03:00 定时同步走
+ * AlarmManager 精确闹钟，不经过 Worker）。结束后：
+ * 1. 调 [SyncScheduler.scheduleNext] 确保两档定时闹钟已注册（幂等，不影响已排的下一次）；
  * 2. 发送低打扰结果通知（sync_channel）。
  *
- * 无论同步成败都返回 success 并续期——失败静默等待下一周期兜底（P0-5），
- * 避免 WorkManager 的指数退避在固定时刻语义下造成调度漂移。
+ * 无论同步成败都返回 success——失败静默等待下一档/次日兜底（P0-5）。
  */
 class SyncWorker(
     context: Context,

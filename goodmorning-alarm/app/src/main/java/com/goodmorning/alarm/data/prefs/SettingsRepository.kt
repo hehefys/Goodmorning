@@ -209,10 +209,13 @@ class SettingsRepository(private val context: Context) {
         }
     }
 
-    /** 写入最近一次同步结果（同时被“立即同步”与后台 Worker 调用） */
-    suspend fun setSyncResult(ok: Boolean, message: String) {
+    /**
+     * 写入最近一次同步结果（同时被“立即同步”与定时同步调用）。
+     * @param display 同步状态展示值（绿色「成功」徽章后面显示的内容日期文件名，如 `12月22日.mp4`）
+     */
+    suspend fun setSyncResult(ok: Boolean, message: String, display: String) {
         context.dataStore.edit {
-            it[Keys.LAST_SYNC_AT] = TimeUtils.formatShort()
+            it[Keys.LAST_SYNC_AT] = display
             it[Keys.LAST_SYNC_OK] = ok
             it[Keys.LAST_SYNC_MSG] = message
         }

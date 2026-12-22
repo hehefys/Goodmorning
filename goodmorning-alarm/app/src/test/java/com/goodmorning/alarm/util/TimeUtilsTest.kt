@@ -95,62 +95,109 @@ class TimeUtilsTest {
         assertEquals(at(2027, 1, 1, 0, 0), TimeUtils.nextDailyAt(0, 0, now))
     }
 
-    // ---- nextSyncAt（05:30 / 12:00 / 21:00 中较近的未来时刻）----
+    // ---- nextSyncAt（00:10 / 03:00 两档中较近的未来时刻）----
 
     @Test
-    fun `凌晨四点取当天0530`() {
+    fun `零点整取当天0010`() {
         assertEquals(
-            at(2026, 8, 27, 5, 30),
-            TimeUtils.nextSyncAt(at(2026, 8, 27, 4, 0))
+            at(2026, 8, 27, 0, 10),
+            TimeUtils.nextSyncAt(at(2026, 8, 27, 0, 0))
         )
     }
 
     @Test
-    fun `恰在0530整点取当天1200`() {
+    fun `恰在0010整点取当天0300`() {
         assertEquals(
-            at(2026, 8, 27, 12, 0),
-            TimeUtils.nextSyncAt(at(2026, 8, 27, 5, 30))
+            at(2026, 8, 27, 3, 0),
+            TimeUtils.nextSyncAt(at(2026, 8, 27, 0, 10))
         )
     }
 
     @Test
-    fun `上午九点取当天1200`() {
+    fun `凌晨两点五十九取当天0300`() {
         assertEquals(
-            at(2026, 8, 27, 12, 0),
+            at(2026, 8, 27, 3, 0),
+            TimeUtils.nextSyncAt(at(2026, 8, 27, 2, 59))
+        )
+    }
+
+    @Test
+    fun `恰在0300整点取次日0010`() {
+        assertEquals(
+            at(2026, 8, 28, 0, 10),
+            TimeUtils.nextSyncAt(at(2026, 8, 27, 3, 0))
+        )
+    }
+
+    @Test
+    fun `上午九点取次日0010`() {
+        assertEquals(
+            at(2026, 8, 28, 0, 10),
             TimeUtils.nextSyncAt(at(2026, 8, 27, 9, 0))
         )
     }
 
     @Test
-    fun `恰在1200整点取当天2100`() {
+    fun `深夜二十三点取次日0010`() {
         assertEquals(
-            at(2026, 8, 27, 21, 0),
-            TimeUtils.nextSyncAt(at(2026, 8, 27, 12, 0))
-        )
-    }
-
-    @Test
-    fun `下午一点取当天2100`() {
-        assertEquals(
-            at(2026, 8, 27, 21, 0),
-            TimeUtils.nextSyncAt(at(2026, 8, 27, 13, 0))
-        )
-    }
-
-    @Test
-    fun `恰在2100整点取次日0530`() {
-        assertEquals(
-            at(2026, 8, 28, 5, 30),
-            TimeUtils.nextSyncAt(at(2026, 8, 27, 21, 0))
-        )
-    }
-
-    @Test
-    fun `深夜二十三点取次日0530`() {
-        assertEquals(
-            at(2026, 8, 28, 5, 30),
+            at(2026, 8, 28, 0, 10),
             TimeUtils.nextSyncAt(at(2026, 8, 27, 23, 0))
         )
+    }
+
+    @Test
+    fun `跨年边界取次年0010`() {
+        assertEquals(
+            at(2027, 1, 1, 0, 10),
+            TimeUtils.nextSyncAt(at(2026, 12, 31, 23, 59))
+        )
+    }
+
+    // ---- contentDate / contentDateLabel（内容日期：23 点档 = 次日、凌晨档 = 当天）----
+
+    @Test
+    fun `前夜2316发布的内容日期是次日`() {
+        assertEquals("2026-08-27", TimeUtils.contentDate(at(2026, 8, 26, 23, 16)))
+    }
+
+    @Test
+    fun `凌晨0127发布的内容日期是当天`() {
+        assertEquals("2026-08-27", TimeUtils.contentDate(at(2026, 8, 27, 1, 27)))
+    }
+
+    @Test
+    fun `零点整与0459发布的内容日期是当天`() {
+        assertEquals("2026-08-27", TimeUtils.contentDate(at(2026, 8, 27, 0, 0)))
+        assertEquals("2026-08-27", TimeUtils.contentDate(at(2026, 8, 27, 4, 59)))
+    }
+
+    @Test
+    fun `0500及之后发布的内容日期是次日`() {
+        assertEquals("2026-08-28", TimeUtils.contentDate(at(2026, 8, 27, 5, 0)))
+        assertEquals("2026-08-28", TimeUtils.contentDate(at(2026, 8, 27, 12, 0)))
+        assertEquals("2026-08-28", TimeUtils.contentDate(at(2026, 8, 27, 22, 59)))
+    }
+
+    @Test
+    fun `发布时间未知返回空串`() {
+        assertEquals("", TimeUtils.contentDate(0L))
+        assertEquals("", TimeUtils.contentDate(-1L))
+        assertEquals("", TimeUtils.contentDateLabel(0L))
+    }
+
+    @Test
+    fun `内容日期展示为M月d日`() {
+        // 实际样本：12-21 23:28 发布的那一期语音说「今天是 12月22日」
+        assertEquals("12月22日", TimeUtils.contentDateLabel(at(2026, 12, 21, 23, 28)))
+        assertEquals("8月27日", TimeUtils.contentDateLabel(at(2026, 8, 27, 1, 27)))
+    }
+
+    @Test
+    fun `内容日期跨月跨年正确进位`() {
+        assertEquals("2026-09-01", TimeUtils.contentDate(at(2026, 8, 31, 23, 30)))
+        assertEquals("2027-01-01", TimeUtils.contentDate(at(2026, 12, 31, 23, 30)))
+        assertEquals("1月1日", TimeUtils.contentDateLabel(at(2026, 12, 31, 23, 30)))
+        assertEquals("2026-03-01", TimeUtils.contentDate(at(2026, 2, 28, 23, 30)))
     }
 
     // ---- 倒计时格式化 ----

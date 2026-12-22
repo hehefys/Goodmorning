@@ -16,7 +16,6 @@ import android.media.ToneGenerator
 import android.net.Uri
 import android.os.Build
 import android.os.IBinder
-import android.os.PowerManager
 import android.support.v4.media.MediaMetadataCompat
 import android.support.v4.media.session.MediaSessionCompat
 import android.support.v4.media.session.PlaybackStateCompat
@@ -33,7 +32,6 @@ import com.goodmorning.alarm.data.db.VideoEntity
 import com.goodmorning.alarm.data.prefs.Settings
 import com.goodmorning.alarm.data.prefs.SettingsRepository
 import com.goodmorning.alarm.data.repo.VideoRepository
-import com.goodmorning.alarm.sync.SyncEngine
 import com.goodmorning.alarm.sync.SyncScheduler
 import com.goodmorning.alarm.util.AppLogger
 import com.goodmorning.alarm.util.Constants
@@ -55,8 +53,9 @@ import java.util.concurrent.atomic.AtomicBoolean
 /**
  * 响铃前台服务（mediaPlayback 类型，无响铃页形态——通知即控制面板）。
  *
- * 到点链路：选片（缓存为空时现场限时同步一次）→ AlarmPlayer 立即出声 →
- * 高优先级 heads-up 通知（视频标题 + 停止/贪睡按钮）。
+ * 到点链路（2026-12-22 起，响铃时不再联网检测）：
+ * 读缓存按「内容日期」选片 → 有当天内容：副音频衬托 + 主音频播放；
+ * 没有当天内容：主音频用 30 秒空音频占位，只让副音频出声（未配置副音频则系统铃声兜底）。
  *
  * 参考成熟实现（ClockYou AlarmService）：
  * - PRIORITY_MAX + CATEGORY_ALARM + FOREGROUND_SERVICE_IMMEDIATE 保证通知秒显；
@@ -144,6 +143,13 @@ class AlarmService : Service() {
     /** 主音频是否已起播（区分副音频结束发生在衬托期还是陪衬期） */
     @Volatile
     private var mainStarted = false
+
+    /**
+     * 当前场是否为「无当天内容」的空音频模式（主音频 = 30s 静音循环、只让副音频出声）。
+     * 用于 onAmbientEnded / onMainEnded 识别：副音频在空音频模式下结束/出错 → 系统铃声兜底。
+     */
+    @Volatile
+    private var silenceMain = false
 
     /** 衬托期倒计时任务：副音频单轮提前播完时取消，立即起播主音频 */
     private var leadJob: Job? = null
@@ -442,9 +448,8 @@ class AlarmService : Service() {
     // ---- 选片与起播 ----
 
     private fun selectAndPlay() {
-        // 上一场可能还在选片途中（readSettingsOrLast / 现场同步都是挂起调用，
-        // Doze 下最长可卡到 RING_RESYNC_TIMEOUT_MS 量级）。先掐断，
-        // 否则它醒来后照样会走到 startMainWith，与新一场重复起播。
+        // 上一场可能还在选片途中（readSettingsOrLast 是挂起调用，极端情况下可能挂起）。
+        // 先掐断，否则它醒来后照样会走到 startMainWith，与新一场重复起播。
         selectJob?.cancel()
         val gen = sessionSeq
         selectJob = serviceScope.launch {
@@ -468,55 +473,13 @@ class AlarmService : Service() {
                         "候选 ${videos.size} 条"
                 )
 
-                // 缓存为空才现场补救（定时同步被系统杀掉的场景）：
-                // 有缓存则零延迟直接播，同步交给既有的 05:30/12:00/21:00 链路更新明天。
-                // 息屏可靠性④：Doze 下网络被禁，现场同步必然超时（白等 RING_SYNC_TIMEOUT_MS），
-                // 直接跳过并走兜底铃声，避免出现「到点后空等数秒才出声」。
-                if (videos.isEmpty() && isDeviceIdleMode()) {
-                    AppLogger.w(TAG, "缓存为空但设备处于 Doze，跳过现场同步，直接走兜底")
-                } else if (videos.isEmpty()) {
-                    val synced = withTimeoutOrNull(RING_SYNC_TIMEOUT_MS) {
-                        runCatching { SyncEngine(this@AlarmService).sync() }.getOrNull()
-                    }
-                    if (synced == null) {
-                        AppLogger.w(TAG, "响铃现场同步未完成（≤${RING_SYNC_TIMEOUT_MS}ms），走兜底")
-                    }
-                    videos = repository.playableVideos()
-                }
-
-                // 缓存里无「当天」视频（博主 00:00 发、RSSHub 抓取有延迟时易发生），
-                // 现场再做一次轻量同步：只下载最新 1~2 条，不重下旧视频。
-                // 同步失败/超时/无网不影响原选片结果——有缓存就播。
-                val firstSource = selectionPolicy.select(videos, today).source
-                if (firstSource != SelectionPolicy.Source.TODAY && !isDeviceIdleMode()) {
-                    AppLogger.i(TAG, "缓存无当天视频（source=$firstSource），响铃现场轻量同步")
-                    val syncedNew = withTimeoutOrNull(RING_RESYNC_TIMEOUT_MS) {
-                        runCatching { SyncEngine(this@AlarmService).syncTopN(n = 2) }.getOrNull()
-                    } ?: false
-                    // 2026-12-22 事故：05:30 档定时同步被 Doze 推迟到 08:30 闹钟时刻，与现场
-                    // 同步并发 —— 它先写入新一期并下载成功，syncTopN 看到「最新缓存已等于拉回
-                    // 的最新」判「无新视频」返回 false；旧代码只在 syncedNew=true 时才重读候选，
-                    // 于是用同步前的旧快照选片，播了昨天那期。现在不论 syncTopN 返回值，
-                    // 都以库里最新可播候选重选一次（别的同步刚写入的也算数）。
-                    val refreshed = repository.playableVideos()
-                    if (refreshed.isNotEmpty()) videos = refreshed
-                    val rerun = selectionPolicy.select(videos, today)
-                    if (rerun.source == SelectionPolicy.Source.TODAY) {
-                        AppLogger.i(
-                            TAG,
-                            "响铃现场同步后重选命中当天视频（syncedNew=$syncedNew，候选 ${videos.size} 条）"
-                        )
-                    } else {
-                        AppLogger.w(
-                            TAG,
-                            "响铃现场同步后仍无当天视频（syncedNew=$syncedNew，source=${rerun.source}，候选 ${videos.size} 条）"
-                        )
-                    }
-                }
+                // 2026-12-22 起：响铃时**不再联网检测/补抓**。内容由 00:10（清缓存直接抓）与
+                // 03:00（比对内容日期再抓）两档精确闹钟提前备好，这里只读本地缓存：
+                // 有当天内容就播；没有就走空音频占位分支（只让副音频出声）。
                 if (settings == null) {
                     AppLogger.w(TAG, "读设置超时且无缓存值，按默认参数起播（优先出声）")
                 }
-                // 让位判据（2026-09-19 事故）：选片链路含多次挂起（读设置、两级现场同步），
+                // 让位判据（2026-09-19 事故）：选片链路含挂起点（读设置），
                 // 期间可能已被 forceRestartSession 开的新一场接管 —— 旧链路一旦继续起播，
                 // 就是两条副音频 + 两次主音频互相覆盖（实测同一秒出现两份起播日志）。
                 // 用协程取消 + 场次比对双保险：取消拦挂起点，比对拦「已过挂起点」的残余。
@@ -542,7 +505,8 @@ class AlarmService : Service() {
         val result = selectionPolicy.select(videos, today)
         val video = result.video
         val localPath = video?.localPath
-        if (video != null && !localPath.isNullOrBlank() && File(localPath).isFile) {
+        if (result.isToday && video != null && !localPath.isNullOrBlank() && File(localPath).isFile) {
+            silenceMain = false
             mainStarted = false
             currentPlayingPath = localPath
             currentVideo = video
@@ -575,15 +539,98 @@ class AlarmService : Service() {
                 startMain(localPath, video, settings, result.source.toLogValue())
             }
         } else {
-            playFallback("无可用缓存视频（候选 ${videos.size} 条）")
+            // 没有「今天」的内容：不播旧的一期、不联网 —— 主音频换成 30s 空音频，只让副音频出声
+            startSilenceMain(settings)
         }
         alarmScheduler.cancelSnoozeOnly()
     }
 
-    /** 设备是否处于 Doze（息屏静置）模式：此时网络不可用，任何联网补救都是白等 */
-    private fun isDeviceIdleMode(): Boolean {
-        val powerManager = getSystemService(Context.POWER_SERVICE) as? PowerManager
-        return powerManager?.isDeviceIdleMode == true
+    /**
+     * 空音频占位分支（本地没有当天内容）：
+     * 主音频 = assets 里的 30 秒静音文件循环播放（永远不自然播完 → 不触发重播/收尾）；
+     * 副音频按用户设置的音量循环播放 —— 用户听到的只有副音频，暂停/停止/岛按钮全部沿用现有链路。
+     *
+     * 兜底：未配置副音频（或副音频起播失败）时不能只剩静音 → 走系统铃声兜底，绝不哑火。
+     */
+    private fun startSilenceMain(settings: Settings) {
+        val silence = silenceFile()
+        if (silence == null) {
+            playFallback("无当天内容且空音频不可用")
+            return
+        }
+        if (!(settings.ambientEnabled && settings.ambientUri.isNotBlank())) {
+            AppLogger.w(TAG, "无当天内容且未配置副音频 → 系统铃声兜底")
+            playFallback("无当天内容且未配置副音频")
+            return
+        }
+        val ambientOk = runCatching {
+            player.startAmbient(
+                Uri.parse(settings.ambientUri),
+                settings.ambientVolume / 100f,
+                settings.ambientStartMs,
+                settings.ambientEndMs,
+                loop = true
+            )
+            true
+        }.onFailure { AppLogger.w(TAG, "空音频模式副音频起播失败 → 系统铃声兜底", it) }
+            .getOrDefault(false)
+        if (!ambientOk) {
+            playFallback("空音频模式副音频起播失败")
+            return
+        }
+        silenceMain = true
+        mainStarted = true
+        currentPlayingPath = silence.absolutePath
+        currentVideo = null
+        lastSourceLogValue = Constants.SOURCE_SILENT
+        ringtoneAttempted = false
+        cancelWatchdog()        // 副音频已出声，看门狗使命完成
+        stopToneFallback()
+        runCatching {
+            player.playFile(silence, fade = false, loop = true)
+        }.onFailure {
+            AppLogger.e(TAG, "空音频起播失败 → 系统铃声兜底", it)
+            runCatching { player.stopAmbient() }
+            silenceMain = false
+            mainStarted = false
+            playFallback("空音频起播失败: ${it.message ?: it.javaClass.simpleName}")
+            return
+        }
+        updateNotificationContent(
+            title = getString(R.string.notif_no_today_title),
+            text = getString(R.string.notif_no_today_text)
+        )
+        runCatching {
+            mediaSession?.setMetadata(
+                MediaMetadataCompat.Builder()
+                    .putString(
+                        MediaMetadataCompat.METADATA_KEY_TITLE,
+                        getString(R.string.notif_no_today_title)
+                    )
+                    .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, getString(R.string.app_name))
+                    .build()
+            )
+            mediaPaused = false
+            updateMediaState()
+            startMediaTicker()
+        }.onFailure { AppLogger.w(TAG, "空音频模式媒体卡更新失败（不影响播放）", it) }
+        serviceScope.launch {
+            runCatching { repository.logPlayback(null, Constants.SOURCE_SILENT) }
+                .onFailure { AppLogger.w(TAG, "记录空音频播放日志失败", it) }
+        }
+        AppLogger.i(TAG, "无当天内容 → 空音频占位，仅副音频出声（${settings.ambientName.ifBlank { "副音频" }}）")
+    }
+
+    /** 取空音频文件：首次使用时从 assets 释放到私有目录，之后直接复用 */
+    private fun silenceFile(): File? {
+        val file = File(filesDir, Constants.EMPTY_AUDIO_FILE)
+        if (file.isFile && file.length() > 0L) return file
+        return runCatching {
+            assets.open(Constants.EMPTY_AUDIO_ASSET).use { input ->
+                file.outputStream().use { output -> input.copyTo(output) }
+            }
+            if (file.isFile && file.length() > 0L) file else null
+        }.onFailure { AppLogger.w(TAG, "释放空音频失败", it) }.getOrNull()
     }
 
     /**
@@ -755,6 +802,11 @@ class AlarmService : Service() {
      */
     private fun onMainEnded() {
         if (!ringingGuard.get()) return
+        // 空音频模式主音频是循环播放，正常不会自然结束；真走到这里说明异常，不做重播/收尾
+        if (silenceMain) {
+            AppLogger.w(TAG, "空音频模式收到主音频结束回调，忽略")
+            return
+        }
         serviceScope.launch {
             val settings = runCatching { settingsRepository.current() }.getOrNull()
             if (settings == null) {
@@ -808,6 +860,18 @@ class AlarmService : Service() {
      */
     private fun onAmbientEnded() {
         if (!ringingGuard.get()) return
+        if (silenceMain) {
+            // 空音频模式下副音频是循环播放，正常不会结束；收到结束/错误回调 = 副音频播不了
+            // → 只剩静音会哑火，立即切系统铃声兜底
+            AppLogger.w(TAG, "空音频模式下副音频中断 → 系统铃声兜底")
+            runCatching { player.stopAmbient() }
+            runCatching { player.stop() }
+            mainStarted = false
+            if (fallbackEngaged.compareAndSet(false, true)) {
+                playFallback("空音频模式副音频中断")
+            }
+            return
+        }
         serviceScope.launch {
             val settings = runCatching { settingsRepository.current() }.getOrNull()
             if (settings == null || !settings.replayEnabled) {
@@ -1068,6 +1132,7 @@ class AlarmService : Service() {
             runCatching { player.stop() }
         }
         mainStarted = false
+        silenceMain = false
         mediaPaused = false
         currentPlayingPath = null
         currentVideo = null
@@ -1108,6 +1173,7 @@ class AlarmService : Service() {
         currentPlayingPath = null
         currentVideo = null
         mainStarted = false
+        silenceMain = false
         cancelWatchdog()
         val gen = sessionSeq
         serviceScope.launch {
@@ -1144,6 +1210,7 @@ class AlarmService : Service() {
         currentPlayingPath = null
         currentVideo = null
         mainStarted = false
+        silenceMain = false
         cancelWatchdog()
         val gen = sessionSeq
         serviceScope.launch {
@@ -1333,8 +1400,8 @@ class AlarmService : Service() {
 
     private fun SelectionPolicy.Source.toLogValue(): String = when (this) {
         SelectionPolicy.Source.TODAY -> Constants.SOURCE_TODAY
-        SelectionPolicy.Source.CACHED -> Constants.SOURCE_CACHED
-        SelectionPolicy.Source.FALLBACK -> Constants.SOURCE_FALLBACK
+        // 无当天内容：主音频为空音频、仅副音频出声
+        SelectionPolicy.Source.EMPTY -> Constants.SOURCE_SILENT
     }
 
     companion object {
@@ -1343,12 +1410,6 @@ class AlarmService : Service() {
         private const val REQUEST_CODE_SNOOZE = 3003
         private const val REQUEST_CODE_PLAY_PAUSE = 3004
         private const val REQUEST_CODE_NOTIF_DISMISS = 3005
-
-        /** 缓存为空时的响铃现场同步上限：超时即放弃网络、走兜底铃声（响铃不能久等） */
-        private const val RING_SYNC_TIMEOUT_MS = 8_000L
-
-        /** 缓存非空但无当天视频时的现场轻量同步上限：只补 1~2 条，比空缓存补齐快很多 */
-        private const val RING_RESYNC_TIMEOUT_MS = 12_000L
 
         /** 蜂鸣兜底连续失败上限：达到即放弃，避免无限报错循环 */
         private const val TONE_MAX_FAILURES = 3

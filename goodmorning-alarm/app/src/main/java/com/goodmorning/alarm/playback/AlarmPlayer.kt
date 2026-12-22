@@ -232,14 +232,19 @@ class AlarmPlayer(private val context: Context) {
         runCatching { player.seekTo(positionMs.coerceAtLeast(0L)) }
     }
 
-    /** 播放本地 mp4 文件（纯音频模式） */
-    fun playFile(file: File, fade: Boolean, fadeDurationMs: Long = DEFAULT_FADE_MS) {
-        playMedia(Uri.fromFile(file), fade, fadeDurationMs)
+    /** 播放本地 mp4 文件（纯音频模式）；[loop]=true 时循环播放（空音频占位用，不会触发 onEnded） */
+    fun playFile(
+        file: File,
+        fade: Boolean,
+        fadeDurationMs: Long = DEFAULT_FADE_MS,
+        loop: Boolean = false
+    ) {
+        playMedia(Uri.fromFile(file), fade, fadeDurationMs, loop)
     }
 
     /** 播放系统铃声 URI（第三级兜底：RingtoneManager 默认闹钟铃声） */
     fun playUri(uri: Uri, fade: Boolean, fadeDurationMs: Long = DEFAULT_FADE_MS) {
-        playMedia(uri, fade, fadeDurationMs)
+        playMedia(uri, fade, fadeDurationMs, loop = false)
     }
 
     fun pause() {
@@ -302,10 +307,11 @@ class AlarmPlayer(private val context: Context) {
 
     // ---- 内部实现 ----
 
-    private fun playMedia(uri: Uri, fade: Boolean, fadeDurationMs: Long) {
+    private fun playMedia(uri: Uri, fade: Boolean, fadeDurationMs: Long, loop: Boolean) {
         fadeJob?.cancel()
         player.setMediaItem(MediaItem.fromUri(uri))
-        player.repeatMode = Player.REPEAT_MODE_OFF
+        // 循环模式（REPEAT_MODE_ONE）下不会触发 STATE_ENDED → onEnded 不被调用，直到用户停止
+        player.repeatMode = if (loop) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
         player.prepare()
         if (fade) {
             fadeWindow = FadeWindow(SystemClock.elapsedRealtime(), fadeDurationMs)
@@ -318,7 +324,7 @@ class AlarmPlayer(private val context: Context) {
             onVolumeProgress?.invoke(0.5f)
         }
         player.play()
-        AppLogger.i(TAG, "开始播放：$uri（渐强=$fade）")
+        AppLogger.i(TAG, "开始播放：$uri（渐强=$fade，循环=$loop）")
     }
 
     /**

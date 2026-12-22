@@ -1,60 +1,96 @@
 package com.goodmorning.alarm.sync
 
+import android.app.AlarmManager
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
 import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
+import com.goodmorning.alarm.alarm.AlarmReceiver
+import com.goodmorning.alarm.alarm.AlarmScheduler
 import com.goodmorning.alarm.util.AppLogger
 import com.goodmorning.alarm.util.Constants
 import com.goodmorning.alarm.util.TimeUtils
-import java.util.concurrent.TimeUnit
 
 /**
- * 同步调度器：OneTimeWorkRequest 自续期链。
+ * 定时同步调度器：每天两档 —— 00:10（清缓存后直接抓）与 03:00（比对内容日期再抓）。
  *
- * 不用 PeriodicWork 的原因（ARCHITECTURE.md §1.5）：
- * PeriodicWork 受最小间隔 15 分钟与 Doze 漂移影响，无法精确落在 05:30/12:00/21:00；
- * 每次跑完（含失败）调度「下一个档位中较近者」，对 HyperOS 更友好。
- * BootReceiver、每次闹钟结束时也会调用 [scheduleNext] 补调度（KEEP，不吞待执行任务）。
+ * 用 AlarmManager 精确闹钟（[AlarmManager.setExactAndAllowWhileIdle]）而不是 WorkManager：
+ * 2026-12-22 实测 WorkManager 在 Doze 下会被推迟到设备醒来才跑（05:30 档拖到 08:30），
+ * 两档同步必须准点在凌晨完成，白天闹钟响铃时才不用联网检测。
+ * 无精确闹钟权限时降级为 `setAndAllowWhileIdle`（可能被推迟，但不丢）。
+ *
+ * 每次到点执行完，由接收器调用 [scheduleNext] 续期下一档（同一 PendingIntent 覆盖旧闹钟，幂等）。
+ * 进程启动自检、开机/改时间（BootReceiver）、响铃收尾都会调用 [scheduleNext] 补调度。
+ *
+ * 手动「立即同步」仍走 WorkManager（[syncNow]），与定时闹钟互不干扰。
  */
 object SyncScheduler {
 
     private const val WORK_NAME = "daily_video_sync"
 
     /**
-     * 调度下一次定时同步（05:30 / 12:00 / 21:00 中较近的严格未来时刻）。
-     *
-     * 默认 KEEP 策略：已有待执行任务（含已到期待跑的）时不重复排、也**绝不取消**。
-     * 此前用 REPLACE，应用自检/开机恢复会把「已到点但被 Doze 推迟、尚未执行」的同步
-     * 直接替换成下一个档位（实测 21:00 档被 21:02 的应用启动吞掉），造成漏同步。
-     * 链的推进由 SyncWorker 完成后调用本方法自续期，KEEP 语义下完全够用。
-     *
-     * @param policy 仅系统时间被手动修改（TIME_SET）时传 REPLACE 强制按新时钟重算。
+     * 注册下一次定时同步：00:10 / 03:00 中较近的严格未来时刻。
+     * @return true = 已用精确闹钟注册；false = 已降级注册（非精确）或注册失败
      */
-    fun scheduleNext(
-        context: Context,
-        policy: ExistingWorkPolicy = ExistingWorkPolicy.KEEP
-    ) {
+    fun scheduleNext(context: Context): Boolean {
+        val appContext = context.applicationContext
+        val manager = appContext.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
+        if (manager == null) {
+            AppLogger.e(TAG, "AlarmManager 不可用，定时同步未注册")
+            return false
+        }
         val now = System.currentTimeMillis()
-        val nextAt = TimeUtils.nextSyncAt(now)
-        val delay = (nextAt - now).coerceAtLeast(MIN_DELAY_MS)
-        val request = OneTimeWorkRequestBuilder<SyncWorker>()
-            .setInitialDelay(delay, TimeUnit.MILLISECONDS)
-            .build()
-        WorkManager.getInstance(context).enqueueUniqueWork(
-            WORK_NAME,
-            policy,
-            request
+        val dawnAt = TimeUtils.nextDailyAt(
+            Constants.SYNC_HOUR_DAWN, Constants.SYNC_MINUTE_DAWN, now
         )
-        AppLogger.i(
-            TAG,
-            "已调度下一次同步：${TimeUtils.formatShort(nextAt)}（${TimeUtils.formatCountdownHm(delay)} 后，$policy）"
+        val checkAt = TimeUtils.nextDailyAt(
+            Constants.SYNC_HOUR_CHECK, Constants.SYNC_MINUTE_CHECK, now
         )
+        val slot = if (dawnAt <= checkAt) Constants.SYNC_SLOT_DAWN else Constants.SYNC_SLOT_CHECK
+        val nextAt = minOf(dawnAt, checkAt)
+        val pi = syncPendingIntent(appContext, slot)
+
+        if (AlarmScheduler(appContext).canScheduleExact()) {
+            runCatching {
+                manager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, nextAt, pi)
+            }.onSuccess {
+                AppLogger.i(
+                    TAG,
+                    "已调度下一次同步：${TimeUtils.formatShort(nextAt)}" +
+                        "（${slotName(slot)}，setExactAndAllowWhileIdle）"
+                )
+                return true
+            }.onFailure { e ->
+                AppLogger.w(TAG, "定时同步 setExactAndAllowWhileIdle 失败，降级", e)
+            }
+        } else {
+            AppLogger.w(TAG, "缺少精确闹钟权限，定时同步降级为非精确闹钟（可能被推迟）")
+        }
+
+        return runCatching {
+            manager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, nextAt, pi)
+            AppLogger.w(
+                TAG,
+                "已调度下一次同步（setAndAllowWhileIdle 非精确）：" +
+                    "${TimeUtils.formatShort(nextAt)}（${slotName(slot)}）"
+            )
+            false
+        }.onFailure { AppLogger.e(TAG, "定时同步注册失败", it) }.getOrDefault(false)
+    }
+
+    /** 取消定时同步闹钟（一般不需要；保留给测试或将来关闭总开关用） */
+    fun cancel(context: Context) {
+        val manager = context.applicationContext
+            .getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+        manager.cancel(syncPendingIntent(context.applicationContext, Constants.SYNC_SLOT_DAWN))
+        AppLogger.i(TAG, "已取消定时同步闹钟")
     }
 
     /**
-     * 立即触发一次同步（设置页“立即同步”/保存 RSSHub 地址后校验连通性）。
-     * 复用同一 unique name 并 REPLACE，避免与定时链并存两个任务。
+     * 立即触发一次同步（设置页“立即同步”/保存数据源后校验连通性）。
+     * 走 WorkManager，与两档精确闹钟分开；不改变已注册的下一档。
      */
     fun syncNow(context: Context) {
         val request = OneTimeWorkRequestBuilder<SyncWorker>().build()
@@ -66,6 +102,22 @@ object SyncScheduler {
         AppLogger.i(TAG, "手动触发立即同步")
     }
 
+    /** 到点广播意图：档位写入 extra，接收器据此决定「直接抓」还是「比对再抓」 */
+    private fun syncPendingIntent(context: Context, slot: Int): PendingIntent {
+        val intent = Intent(context, AlarmReceiver::class.java).apply {
+            action = Constants.ACTION_SYNC
+            putExtra(Constants.EXTRA_SYNC_SLOT, slot)
+        }
+        return PendingIntent.getBroadcast(
+            context,
+            Constants.REQUEST_CODE_SYNC,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
+    private fun slotName(slot: Int): String =
+        if (slot == Constants.SYNC_SLOT_DAWN) "00:10 直接抓" else "03:00 比对再抓"
+
     private const val TAG = Constants.TAG_PREFIX + "SyncSched"
-    private const val MIN_DELAY_MS = 60_000L
 }

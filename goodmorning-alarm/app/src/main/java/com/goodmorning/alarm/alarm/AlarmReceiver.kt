@@ -5,9 +5,16 @@ import android.content.Context
 import android.content.Intent
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import com.goodmorning.alarm.playback.AlarmService
+import com.goodmorning.alarm.sync.SyncEngine
+import com.goodmorning.alarm.sync.SyncScheduler
 import com.goodmorning.alarm.util.AppLogger
 import com.goodmorning.alarm.util.Constants
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 /**
  * 到点接收器：精确闹钟触发后启动响铃前台服务。
@@ -31,6 +38,44 @@ class AlarmReceiver : BroadcastReceiver() {
         when (intent.action) {
             Constants.ACTION_RING -> handleRing(context.applicationContext, intent)
             Constants.ACTION_RING_WATCHDOG -> handleWatchdog(context.applicationContext, intent)
+            Constants.ACTION_SYNC -> handleSync(context.applicationContext, intent)
+        }
+    }
+
+    /**
+     * 定时同步到点（00:10 直接抓 / 03:00 比对再抓）。
+     *
+     * 用 goAsync + IO 协程执行（抓取/下载远超广播 10s 时限）；
+     * 不论成功与否都续期下一档精确闹钟（失败等下一档/次日兜底，绝不让调度链断掉）。
+     */
+    private fun handleSync(appContext: Context, intent: Intent) {
+        val slot = intent.getIntExtra(Constants.EXTRA_SYNC_SLOT, Constants.SYNC_SLOT_DAWN)
+        val slotName = if (slot == Constants.SYNC_SLOT_DAWN) "00:10 清缓存直接抓" else "03:00 比对再抓"
+        AppLogger.i(TAG, "定时同步到点（$slotName）")
+        val pendingResult = goAsync()
+        // 抓取+下载可能持续几十秒（WebView 抓取约 6s、下载 3 条约 10~30s）：
+        // 持 PARTIAL_WAKE_LOCK 防止息屏后 CPU 休眠把网络/WebView 冻住（上限 3 分钟自动释放）
+        val wakeLock = runCatching {
+            (appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager)
+                ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "gma:sync")
+                ?.apply { acquire(SYNC_WAKELOCK_TIMEOUT_MS) }
+        }.onFailure { AppLogger.w(TAG, "定时同步持锁失败（继续执行）", it) }.getOrNull()
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            try {
+                val engine = SyncEngine(appContext)
+                if (slot == Constants.SYNC_SLOT_DAWN) {
+                    engine.sync(clearBefore = true)
+                } else {
+                    engine.syncIfNoTodayContent()
+                }
+            } catch (e: Exception) {
+                AppLogger.e(TAG, "定时同步执行异常", e)
+            } finally {
+                runCatching { SyncScheduler.scheduleNext(appContext) }
+                    .onFailure { AppLogger.e(TAG, "续期下一档定时同步失败", it) }
+                runCatching { if (wakeLock?.isHeld == true) wakeLock.release() }
+                pendingResult.finish()
+            }
         }
     }
 
@@ -102,5 +147,8 @@ class AlarmReceiver : BroadcastReceiver() {
 
         /** 启动失败后的重试间隔：给系统一点时间解除瞬时限制 */
         const val RETRY_DELAY_MS = 800L
+
+        /** 定时同步持锁上限（防止极端情况永不释放） */
+        const val SYNC_WAKELOCK_TIMEOUT_MS = 3 * 60_000L
     }
 }

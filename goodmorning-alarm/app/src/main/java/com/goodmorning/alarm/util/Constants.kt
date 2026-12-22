@@ -22,20 +22,39 @@ object Constants {
     /** RSSHub 抖音用户视频路由模板：embed=1 内嵌视频直链，format=json 返回 JSON Feed */
     const val RSSHUB_ROUTE_TEMPLATE = "%s/douyin/user/%s?embed=1&format=json"
 
-    // ===== 同步时刻 =====
-    /** 早晨档：覆盖博主 0~5 点提前发布 */
-    const val SYNC_HOUR_MORNING = 5
-    const val SYNC_MINUTE_MORNING = 30
-    /** 中午档：覆盖博主上午发布但 05:30 尚未收录的新视频（这是「早上播的还是昨天」的主因之一） */
-    const val SYNC_HOUR_NOON = 12
-    const val SYNC_MINUTE_NOON = 0
-    const val SYNC_HOUR_EVENING = 21
-    const val SYNC_MINUTE_EVENING = 0
+    // ===== 同步时刻（两档，2026-12-22 定稿）=====
+    /**
+     * 00:10 档：直接抓（抓之前先清空旧缓存）。
+     * 博主固定在 23 点前后发次日早安，00:10 抓取即可拿到「今天」那一期并落盘。
+     */
+    const val SYNC_HOUR_DAWN = 0
+    const val SYNC_MINUTE_DAWN = 10
+    /**
+     * 03:00 档：先比对再抓 —— 本地已有「内容日期 == 今天」的可播视频则跳过，没有才抓
+     * （00:10 抓取失败/超时/还没发时的兜底补抓，白天闹钟响铃时不再联网）。
+     */
+    const val SYNC_HOUR_CHECK = 3
+    const val SYNC_MINUTE_CHECK = 0
+
+    /**
+     * 内容日期判定分界（本地小时）：发布时间 < 该值的算「发布当天的早安」，
+     * 否则算「次日的早安」（实测博主 23:00–23:28 发次日内容、凌晨 01:27 发当天内容）。
+     */
+    const val CONTENT_DATE_CUTOFF_HOUR = 5
+
     /**
      * 脏数据护栏容忍度：上游最新发布时间比本地缓存最新还旧超过此值即拒绝写入。
      * 实测 dyproxy 对无效/拉取失败的账号会兜底返回另一账号的旧缓存（最新 2025-09-10）。
      */
     const val SYNC_STALE_FEED_TOLERANCE_MS = 24 * 60 * 60_000L
+
+    // ===== 无当天内容时的空音频（响铃主音频占位，只留副音频出声） =====
+    /** 打包在 assets 下的 30 秒静音文件 */
+    const val EMPTY_AUDIO_ASSET = "empty_30s.wav"
+    /** 首次使用时释放到私有目录的文件名 */
+    const val EMPTY_AUDIO_FILE = "empty_30s.wav"
+    /** 静音时长（秒，仅作说明与测试断言用） */
+    const val EMPTY_AUDIO_DURATION_S = 30
 
     // ===== 缓存与贪睡 =====
     /** 本地缓存保留条数 */
@@ -145,6 +164,18 @@ object Constants {
      */
     const val ACTION_RING_WATCHDOG = "com.goodmorning.alarm.action.RING_WATCHDOG"
 
+    /**
+     * 定时同步到点（AlarmManager 精确闹钟送达，00:10 / 03:00 两档共用）。
+     * 档位由 [EXTRA_SYNC_SLOT] 区分：[SYNC_SLOT_DAWN] = 00:10 清缓存后直接抓；
+     * [SYNC_SLOT_CHECK] = 03:00 先比对内容日期再决定是否抓。
+     */
+    const val ACTION_SYNC = "com.goodmorning.alarm.action.SYNC"
+
+    /** 定时同步档位（[ACTION_SYNC] 携带） */
+    const val EXTRA_SYNC_SLOT = "sync_slot"
+    const val SYNC_SLOT_DAWN = 0
+    const val SYNC_SLOT_CHECK = 1
+
     // ===== 通知 =====
     // v2：渠道创建后声音设置不可变；响铃音频由服务经 USAGE_ALARM 播放，
     // 渠道必须静音避免通知音混入闹钟音，故启用新 ID。
@@ -161,6 +192,8 @@ object Constants {
     const val REQUEST_CODE_ALARM_INFO = 1003
     /** 起播看门狗的 AlarmManager 闹钟（与每日/贪睡闹钟分开，互不干扰） */
     const val REQUEST_CODE_WATCHDOG = 1004
+    /** 定时同步（00:10 / 03:00）的 AlarmManager 闹钟，与响铃闹钟分开 */
+    const val REQUEST_CODE_SYNC = 1005
 
     // ===== 到点去重（防重复/叠加/延迟重播） =====
     /** 到点意图携带的「计划触发时刻」（epoch ms），用于识别同一场闹钟的重复投递 */
@@ -205,4 +238,6 @@ object Constants {
     const val SOURCE_TODAY = "TODAY"
     const val SOURCE_CACHED = "CACHED"
     const val SOURCE_FALLBACK = "FALLBACK"
+    /** 无当天内容：主音频为 30s 空音频、仅副音频出声 */
+    const val SOURCE_SILENT = "SILENT"
 }

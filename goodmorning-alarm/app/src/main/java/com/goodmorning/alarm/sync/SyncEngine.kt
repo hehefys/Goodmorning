@@ -66,9 +66,46 @@ class SyncEngine(context: Context) {
     )
 
     /**
-     * 执行一次完整同步。任何异常都在内部消化并转化为 [SyncResult]，绝不向上抛。
+     * 执行一次完整同步（拉 feed → upsert → 下载最新 [Constants.CACHE_KEEP_COUNT] 条 → 清缓存 → 落结果）。
+     * 任何异常都在内部消化并转化为 [SyncResult]，绝不向上抛。
+     *
+     * @param clearBefore true = 先把旧缓存（DB 记录 + 文件）清空再抓（00:10 档）：
+     *        抓取失败时本地就是空的，早上响铃只会走「空音频 + 副音频」分支；
+     *        false = 正常同步（手工立即同步 / 03:00 比对发现无当天内容才抓）。
      */
-    suspend fun sync(): SyncResult = syncMutex.withLock { withContext(Dispatchers.IO) {
+    suspend fun sync(clearBefore: Boolean = false): SyncResult =
+        syncMutex.withLock { syncLocked(clearBefore) }
+
+    /**
+     * 03:00 档专用：本地已有「内容日期 == 今天」的可播视频则直接跳过（返回 null，不联网）；
+     * 没有才执行一次完整同步（不清缓存）。返回同步结果，跳过时返回 null。
+     */
+    suspend fun syncIfNoTodayContent(): SyncResult? = syncMutex.withLock {
+        val today = TimeUtils.localDate()
+        val hasToday = withContext(Dispatchers.IO) {
+            videoDao.getAll().any { e ->
+                val path = e.localPath
+                !path.isNullOrBlank() && File(path).isFile &&
+                    TimeUtils.contentDate(e.publishTimeMillis) == today
+            }
+        }
+        if (hasToday) {
+            AppLogger.i(TAG, "03:00 档：本地已有今天（$today）的内容，跳过抓取")
+            return@withLock null
+        }
+        AppLogger.i(TAG, "03:00 档：本地没有今天（$today）的内容，开始抓取")
+        syncLocked(clearBefore = false)
+    }
+
+    private suspend fun syncLocked(clearBefore: Boolean): SyncResult = withContext(Dispatchers.IO) {
+        // 00:10 档：按约定先删旧缓存再抓（删完抓取失败 → 早上本地为空 → 只播副音频）
+        if (clearBefore) {
+            val deleted = runCatching { cacheCleaner.clearAll() }
+                .onFailure { AppLogger.e(TAG, "00:10 档清空旧缓存失败", it as? Exception) }
+                .getOrDefault(0)
+            AppLogger.i(TAG, "00:10 档：已先清空旧缓存（删除 $deleted 个文件）再抓取")
+        }
+
         val settings = settingsRepository.current()
         val baseUrl = settings.rsshubBaseUrl.trimEnd('/')
 
@@ -160,6 +197,7 @@ class SyncEngine(context: Context) {
             .take(Constants.CACHE_KEEP_COUNT)
         var successCount = 0
         val failures = mutableListOf<String>()
+        val claimedFiles = mutableSetOf<String>()
         for (entity in targets) {
             val url = entity.videoUrl
             if (url.isNullOrBlank()) {
@@ -173,10 +211,7 @@ class SyncEngine(context: Context) {
                 continue
             }
             try {
-                val dest = File(
-                    File(appContext.filesDir, Constants.VIDEO_DIR),
-                    "${entity.id}.mp4"
-                )
+                val dest = downloadTarget(entity, claimedFiles)
                 val file = downloader.download(url, dest)
                 videoDao.upsertAll(
                     listOf(
@@ -209,77 +244,30 @@ class SyncEngine(context: Context) {
                 SyncResult(true, available, "同步成功，新增/保有 $successCount 条缓存")
         }
         return@withContext finish(result.ok, result.availableCount, result.msg)
-    } }
-
-    /**
-     * 响铃现场用的轻量同步：拉取最新 Feed、只下载 publishTime 较本机最新缓存更新的条目，
-     * 不重下旧视频。返回是否新增了可播放的视频（即当天视频被成功拿下）。
-     *
-     * 与 [sync] 的区别：[sync] 按发布时间全量下载前 N 条（替换/重下都可能发生），
-     * 而本方法只在发现新视频时下载，且不清理旧缓存——避免响铃时把好视频覆盖掉。
-     */
-    suspend fun syncTopN(n: Int): Boolean = syncMutex.withLock { withContext(Dispatchers.IO) {
-        val settings = settingsRepository.current()
-        val baseUrl = settings.rsshubBaseUrl.trimEnd('/')
-        val feedUrl = Constants.RSSHUB_ROUTE_TEMPLATE.format(baseUrl, settings.bloggerSecUid)
-        if (settings.localWebViewFetch) {
-            AppLogger.i(TAG, "响铃现场轻量同步（top=$n，本机直抓 WebView）")
-        } else {
-            AppLogger.i(TAG, "响铃现场轻量同步（top=$n）：$feedUrl")
-        }
-
-        val items = try {
-            fetchItems(settings, feedUrl)
-        } catch (e: SyncError) {
-            AppLogger.w(TAG, "响铃现场同步失败：${e.javaClass.simpleName}: ${e.message}")
-            return@withContext false
-        }
-
-        val latestExisting = videoDao.getAll().maxOfOrNull { it.publishTimeMillis } ?: 0L
-        val fresh = items.mapNotNull { item ->
-            val entity = toEntity(item)
-            if (entity.videoUrl.isNullOrBlank()) null else entity
-        }.sortedByDescending { it.publishTimeMillis }.take(n)
-
-        if (fresh.isEmpty() || fresh.all { it.publishTimeMillis <= latestExisting }) {
-            AppLogger.i(TAG, "响铃现场同步无新视频（最新缓存=${latestExisting}ms）")
-            return@withContext false
-        }
-
-        val existingById = videoDao.getAll().associateBy { it.id }
-        val merged = fresh.map { mergeExisting(it, existingById[it.id]) }
-        videoDao.upsertAll(merged)
-
-        var downloaded = 0
-        for (entity in merged) {
-            val path = entity.localPath
-            if (!path.isNullOrBlank() && File(path).isFile) continue
-            val url = entity.videoUrl ?: continue
-            try {
-                val dest = File(
-                    File(appContext.filesDir, Constants.VIDEO_DIR),
-                    "${entity.id}.mp4"
-                )
-                val file = downloader.download(url, dest)
-                videoDao.upsertAll(
-                    listOf(
-                        entity.copy(
-                            localPath = file.absolutePath,
-                            fileSize = file.length(),
-                            downloadedAt = System.currentTimeMillis()
-                        )
-                    )
-                )
-                downloaded++
-            } catch (e: Exception) {
-                AppLogger.w(TAG, "响铃现场下载失败 ${entity.id}: ${e.message}")
-            }
-        }
-        AppLogger.i(TAG, "响铃现场同步完成：新增/下载 $downloaded 条")
-        downloaded > 0
-    } }
+    }
 
     // ---- 内部实现 ----
+
+    /**
+     * 下载目标文件：以「内容日期」命名（如 `12月22日.mp4`）。
+     * 同一内容日期已有别的视频占用该文件名（或文件名被历史文件占用）时，
+     * 追加 aweme_id 尾号避让，避免互相覆盖导致 DB 指向错文件。
+     * 发布时间未知的条目退回 `{id}.mp4`。
+     */
+    private fun downloadTarget(entity: VideoEntity, claimed: MutableSet<String>): File {
+        val dir = File(appContext.filesDir, Constants.VIDEO_DIR)
+        val label = TimeUtils.contentDateLabel(entity.publishTimeMillis)
+        val base = if (label.isEmpty()) entity.id else label
+        val own = entity.localPath
+        var dest = File(dir, "$base.mp4")
+        val taken = dest.absolutePath in claimed ||
+            (dest.exists() && dest.absolutePath != own)
+        if (taken) {
+            dest = File(dir, "${base}_${entity.id.takeLast(4)}.mp4")
+        }
+        claimed.add(dest.absolutePath)
+        return dest
+    }
 
     /**
      * 按当前数据源设置取 feed：
@@ -367,21 +355,38 @@ class SyncEngine(context: Context) {
         }
     }
 
-    /** 写入 DataStore 同步状态并返回结果 */
+    /**
+     * 写入 DataStore 同步状态并返回结果。
+     * 绿色「成功」徽章后面显示的日期 = 内容日期文件名（如 `12月22日.mp4`）：
+     * 取当前最新一条可播缓存按内容日期推导；一条可播缓存都没有时退回当前时间（如 `12-23 00:10`）。
+     */
     private suspend fun finish(ok: Boolean, availableCount: Int, msg: String): SyncResult {
-        settingsRepository.setSyncResult(ok, msg)
-        AppLogger.i(TAG, "同步结束 ok=$ok 可用=$availableCount msg=$msg")
+        val display = newestContentLabel()
+        settingsRepository.setSyncResult(ok, msg, display)
+        AppLogger.i(TAG, "同步结束 ok=$ok 可用=$availableCount 显示=$display msg=$msg")
         return SyncResult(ok, availableCount, msg)
+    }
+
+    /** 最新可播缓存对应的「内容日期.mp4」展示值 */
+    private suspend fun newestContentLabel(): String {
+        val newest = videoDao.getAll()
+            .filter { !it.localPath.isNullOrBlank() && File(it.localPath!!).isFile }
+            .maxByOrNull { it.publishTimeMillis }
+        if (newest != null) {
+            val label = TimeUtils.contentDateLabel(newest.publishTimeMillis)
+            if (label.isNotEmpty()) return "$label.mp4"
+            return File(newest.localPath!!).name
+        }
+        return TimeUtils.formatShort()
     }
 
     private companion object {
         const val TAG = Constants.TAG_PREFIX + "Sync"
 
         /**
-         * 同步互斥：定时全量同步（WorkManager 在 Doze 下会被推迟到闹钟时刻才跑）与响铃
-         * 现场轻量同步可能并发（2026-12-22 事故：05:30 档推迟到 08:30 与现场同步同时跑，
-         * 两边各自抓 WebView、全量同步先写入新一期后现场同步判「无新视频」→ 播了昨天那期）。
-         * 串行化后后到者能看到先到者的结果，不再互相打乱「新视频」判断与缓存清理。
+         * 同步互斥：00:10 / 03:00 定时同步（精确闹钟到点）与设置页「立即同步」（WorkManager）
+         * 可能同时触发（例如用户恰好在凌晨点立即同步）。串行化后不会互相踩缓存清理与写入
+         * （2026-12-22 事故：定时全量同步与响铃现场同步并发，导致选出旧一期）。
          */
         private val syncMutex = Mutex()
     }

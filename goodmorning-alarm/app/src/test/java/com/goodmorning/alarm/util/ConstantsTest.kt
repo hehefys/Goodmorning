@@ -7,7 +7,7 @@ import org.junit.Test
 /**
  * Constants 契约测试：固化 PRD / ARCHITECTURE.md 中约定的关键参数，
  * 防止后续改动无意偏离产品口径（贪睡 1~30 默认 10、渐强 30%→100% 时长 5~60s 默认 20s、
- * 同步时刻 05:30/12:00/21:00、缓存保留 3 条、RSSHub 路由模板）。
+ * 同步时刻 00:10/03:00、缓存保留 3 条、RSSHub 路由模板）。
  */
 class ConstantsTest {
 
@@ -27,13 +27,17 @@ class ConstantsTest {
     }
 
     @Test
-    fun `同步时刻为0530、1200与2100`() {
-        assertEquals(5, Constants.SYNC_HOUR_MORNING)
-        assertEquals(30, Constants.SYNC_MINUTE_MORNING)
-        assertEquals(12, Constants.SYNC_HOUR_NOON)
-        assertEquals(0, Constants.SYNC_MINUTE_NOON)
-        assertEquals(21, Constants.SYNC_HOUR_EVENING)
-        assertEquals(0, Constants.SYNC_MINUTE_EVENING)
+    fun `同步时刻为0010与0300两档`() {
+        assertEquals(0, Constants.SYNC_HOUR_DAWN)
+        assertEquals(10, Constants.SYNC_MINUTE_DAWN)
+        assertEquals(3, Constants.SYNC_HOUR_CHECK)
+        assertEquals(0, Constants.SYNC_MINUTE_CHECK)
+    }
+
+    @Test
+    fun `内容日期分界为凌晨5点且空音频为30秒`() {
+        assertEquals(5, Constants.CONTENT_DATE_CUTOFF_HOUR)
+        assertEquals(30, Constants.EMPTY_AUDIO_DURATION_S)
     }
 
     @Test
