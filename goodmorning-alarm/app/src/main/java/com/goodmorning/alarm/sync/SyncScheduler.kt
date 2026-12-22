@@ -14,7 +14,9 @@ import com.goodmorning.alarm.util.Constants
 import com.goodmorning.alarm.util.TimeUtils
 
 /**
- * 定时同步调度器：每天两档 —— 00:10（清缓存后直接抓）与 03:00（比对内容日期再抓）。
+ * 定时同步调度器：每天两档 —— 00:10（清缓存后直接抓）与 03:00（比对内容日期再抓），
+ * 每档实际触发时刻带 ±5 分钟确定性抖动（00:05~00:15 / 02:55~03:05，每天不同）。
+ * 每档只下载并保留最新 1 条（见 [Constants.CACHE_KEEP_COUNT]）。
  *
  * 用 AlarmManager 精确闹钟（[AlarmManager.setExactAndAllowWhileIdle]）而不是 WorkManager：
  * 2026-12-22 实测 WorkManager 在 Doze 下会被推迟到设备醒来才跑（05:30 档拖到 08:30），
@@ -42,14 +44,11 @@ object SyncScheduler {
             return false
         }
         val now = System.currentTimeMillis()
-        val dawnAt = TimeUtils.nextDailyAt(
-            Constants.SYNC_HOUR_DAWN, Constants.SYNC_MINUTE_DAWN, now
-        )
-        val checkAt = TimeUtils.nextDailyAt(
-            Constants.SYNC_HOUR_CHECK, Constants.SYNC_MINUTE_CHECK, now
-        )
-        val slot = if (dawnAt <= checkAt) Constants.SYNC_SLOT_DAWN else Constants.SYNC_SLOT_CHECK
-        val nextAt = minOf(dawnAt, checkAt)
+        // 两档各带 ±5 分钟确定性抖动（由日期+档位哈希决定，同一天同一档重复调度结果一致、不会漂移；
+        // 不同日期偏移不同，避免每天固定整点请求）
+        val fire = TimeUtils.nextSyncFire(now)
+        val slot = fire.slot
+        val nextAt = fire.triggerAt
         val pi = syncPendingIntent(appContext, slot)
 
         if (AlarmScheduler(appContext).canScheduleExact()) {
@@ -59,7 +58,8 @@ object SyncScheduler {
                 AppLogger.i(
                     TAG,
                     "已调度下一次同步：${TimeUtils.formatShort(nextAt)}" +
-                        "（${slotName(slot)}，setExactAndAllowWhileIdle）"
+                        "（${slotName(slot)}，±${Constants.SYNC_JITTER_MINUTES} 分钟抖动，" +
+                        "setExactAndAllowWhileIdle）"
                 )
                 return true
             }.onFailure { e ->

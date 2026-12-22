@@ -89,11 +89,61 @@ object TimeUtils {
 
     /**
      * 计算下一个同步时刻：00:10（直接抓）、03:00（比对再抓）两档中较近者（严格未来）。
+     * 无抖动基准时刻（实际调度请用 [nextSyncFire]）。
      */
     fun nextSyncAt(now: Long = System.currentTimeMillis()): Long {
         val dawn = nextDailyAt(Constants.SYNC_HOUR_DAWN, Constants.SYNC_MINUTE_DAWN, now)
         val check = nextDailyAt(Constants.SYNC_HOUR_CHECK, Constants.SYNC_MINUTE_CHECK, now)
         return minOf(dawn, check)
+    }
+
+    /** 下一次定时同步的「实际触发时刻 + 档位」（已叠加确定性抖动） */
+    data class SyncFire(val triggerAt: Long, val slot: Int)
+
+    /**
+     * 某一天某一档的同步时刻（本地时区），含 ±[Constants.SYNC_JITTER_MINUTES] 分钟确定性抖动。
+     * 偏移由「日期 + 档位」哈希取模得到：同一天同一档重复调用结果一致（重复调度不会漂移或重掷），
+     * 不同日期偏移不同（避免每天固定同一秒请求）。日期无法解析返回 0。
+     */
+    fun syncFireAt(date: String, slot: Int): Long {
+        val dayStart = startOfDayMillis(date)
+        if (dayStart <= 0L) return 0L
+        val baseMinute = if (slot == Constants.SYNC_SLOT_DAWN) {
+            Constants.SYNC_HOUR_DAWN * 60 + Constants.SYNC_MINUTE_DAWN
+        } else {
+            Constants.SYNC_HOUR_CHECK * 60 + Constants.SYNC_MINUTE_CHECK
+        }
+        val span = 2 * Constants.SYNC_JITTER_MINUTES + 1
+        val hash = "$date#$slot".hashCode()
+        val jitterMin = ((hash % span) + span) % span - Constants.SYNC_JITTER_MINUTES
+        return dayStart + (baseMinute + jitterMin) * 60_000L
+    }
+
+    /**
+     * 计算下一次定时同步（00:10 / 03:00 两档，各自叠加 ±5 分钟抖动）：
+     * 取今天与明天共四个候选时刻中严格晚于 now 的最近一个。
+     */
+    fun nextSyncFire(now: Long = System.currentTimeMillis()): SyncFire {
+        val today = localDate(now)
+        val tomorrowCal = Calendar.getInstance().apply {
+            timeInMillis = startOfDayMillis(today)
+            add(Calendar.DAY_OF_YEAR, 1)
+        }
+        val tomorrow = localDate(tomorrowCal.timeInMillis)
+        var best: SyncFire? = null
+        for (date in listOf(today, tomorrow)) {
+            for (slot in intArrayOf(Constants.SYNC_SLOT_DAWN, Constants.SYNC_SLOT_CHECK)) {
+                val at = syncFireAt(date, slot)
+                if (at > now && (best == null || at < best.triggerAt)) {
+                    best = SyncFire(at, slot)
+                }
+            }
+        }
+        // 理论上去重后必有未来候选（明天 00:05 之后恒大于 now），这里只作兜底
+        return best ?: SyncFire(
+            tomorrowCal.timeInMillis + Constants.SYNC_MINUTE_DAWN * 60_000L,
+            Constants.SYNC_SLOT_DAWN
+        )
     }
 
     /**

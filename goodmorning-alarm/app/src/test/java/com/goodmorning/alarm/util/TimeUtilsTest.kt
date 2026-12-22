@@ -1,6 +1,7 @@
 package com.goodmorning.alarm.util
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.Instant
 import java.time.ZoneId
@@ -198,6 +199,71 @@ class TimeUtilsTest {
         assertEquals("2027-01-01", TimeUtils.contentDate(at(2026, 12, 31, 23, 30)))
         assertEquals("1月1日", TimeUtils.contentDateLabel(at(2026, 12, 31, 23, 30)))
         assertEquals("2026-03-01", TimeUtils.contentDate(at(2026, 2, 28, 23, 30)))
+    }
+
+    // ---- nextSyncFire / syncFireAt（两档各带 ±5 分钟确定性抖动）----
+
+    @Test
+    fun `两档同步时刻抖动都在正负5分钟内`() {
+        val day = "2026-08-27"
+        val dayStart = TimeUtils.startOfDayMillis(day)
+        val dawn = TimeUtils.syncFireAt(day, Constants.SYNC_SLOT_DAWN)
+        val check = TimeUtils.syncFireAt(day, Constants.SYNC_SLOT_CHECK)
+        assertTrue(
+            "00:10 档应在 00:05~00:15，实际 $dawn",
+            dawn in (dayStart + 5 * 60_000L)..(dayStart + 15 * 60_000L)
+        )
+        assertTrue(
+            "03:00 档应在 02:55~03:05，实际 $check",
+            check in (dayStart + (2 * 60 + 55) * 60_000L)..(dayStart + (3 * 60 + 5) * 60_000L)
+        )
+    }
+
+    @Test
+    fun `同一日期同一档抖动确定性不变_重复调度不漂移`() {
+        val day = "2026-12-22"
+        assertEquals(
+            TimeUtils.syncFireAt(day, Constants.SYNC_SLOT_DAWN),
+            TimeUtils.syncFireAt(day, Constants.SYNC_SLOT_DAWN)
+        )
+        val now = at(2026, 12, 22, 23, 0)
+        val f1 = TimeUtils.nextSyncFire(now)
+        val f2 = TimeUtils.nextSyncFire(now + 60_000L)
+        assertEquals("同一档触发前多次调度结果应一致", f1, f2)
+    }
+
+    @Test
+    fun `nextSyncFire严格取下一档并正确跨日`() {
+        val f1 = TimeUtils.nextSyncFire(at(2026, 8, 27, 23, 0))
+        assertEquals(Constants.SYNC_SLOT_DAWN, f1.slot)
+        assertTrue(f1.triggerAt > at(2026, 8, 27, 23, 0))
+        assertTrue(f1.triggerAt <= at(2026, 8, 28, 0, 15))
+
+        // 到点即续期：刚触发的这一档（即使只是等于 now）不再重排，直接轮到 03:00 档
+        val f2 = TimeUtils.nextSyncFire(f1.triggerAt)
+        assertEquals(Constants.SYNC_SLOT_CHECK, f2.slot)
+        assertTrue(f2.triggerAt > f1.triggerAt)
+        assertEquals(
+            TimeUtils.localDate(f1.triggerAt),
+            TimeUtils.localDate(f2.triggerAt)
+        )
+
+        // 03:00 档之后跳到次日 00:10 档
+        val f3 = TimeUtils.nextSyncFire(f2.triggerAt)
+        assertEquals(Constants.SYNC_SLOT_DAWN, f3.slot)
+        assertTrue(f3.triggerAt > f2.triggerAt)
+        assertEquals("2026-08-29", TimeUtils.localDate(f3.triggerAt))
+    }
+
+    @Test
+    fun `不同日期的抖动偏移有变化避免固定整点`() {
+        val offsets = (1..14).map { d ->
+            val day = "2026-12-${d.toString().padStart(2, '0')}"
+            TimeUtils.syncFireAt(day, Constants.SYNC_SLOT_DAWN) -
+                (TimeUtils.startOfDayMillis(day) + 10 * 60_000L)
+        }.toSet()
+        assertTrue(offsets.all { it in -5 * 60_000L..5 * 60_000L })
+        assertTrue("不同日期应出现不同抖动偏移，实际 $offsets", offsets.size > 1)
     }
 
     // ---- 倒计时格式化 ----

@@ -7,7 +7,7 @@ import org.junit.Test
 /**
  * Constants 契约测试：固化 PRD / ARCHITECTURE.md 中约定的关键参数，
  * 防止后续改动无意偏离产品口径（贪睡 1~30 默认 10、渐强 30%→100% 时长 5~60s 默认 20s、
- * 同步时刻 00:10/03:00、缓存保留 3 条、RSSHub 路由模板）。
+ * 同步时刻 00:10/03:00（±5 分钟抖动）、缓存保留 1 条、RSSHub 路由模板）。
  */
 class ConstantsTest {
 
@@ -41,6 +41,11 @@ class ConstantsTest {
     }
 
     @Test
+    fun `同步时刻抖动为正负5分钟`() {
+        assertEquals(5, Constants.SYNC_JITTER_MINUTES)
+    }
+
+    @Test
     fun `贪睡默认值必须在可调范围内`() {
         assertEquals(10, Constants.SNOOZE_DEFAULT)
         assertTrue(Constants.SNOOZE_DEFAULT in Constants.SNOOZE_MIN..Constants.SNOOZE_MAX)
@@ -68,8 +73,8 @@ class ConstantsTest {
     }
 
     @Test
-    fun `缓存保留条数为3`() {
-        assertEquals(3, Constants.CACHE_KEEP_COUNT)
+    fun `缓存保留条数为1_每次只同步最新一条`() {
+        assertEquals(1, Constants.CACHE_KEEP_COUNT)
     }
 
     @Test
