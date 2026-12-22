@@ -62,6 +62,7 @@ cd goodmorning-alarm
 |---|---|
 | **接手必读：现状 / 代码地图 / 排查 / 待办** | [`goodmorning-alarm/docs/HANDOFF.md`](goodmorning-alarm/docs/HANDOFF.md) |
 | 开发日志（2026-12 详细决策与验证记录） | [`goodmorning-alarm/docs/dev-log/`](goodmorning-alarm/docs/dev-log/) |
+| 交接附件（v2.3.0 APK + 日志 + 截图 zip，不含 Cookie/env） | [`goodmorning-alarm/docs/handoff/`](goodmorning-alarm/docs/handoff/) |
 | 版本都改了什么 | [`goodmorning-alarm/CHANGELOG.md`](goodmorning-alarm/CHANGELOG.md) |
 | 功能与使用方法 | [`goodmorning-alarm/docs/使用说明书.md`](goodmorning-alarm/docs/使用说明书.md) |
 | 维护手册（技术栈/历史 bug/迁移） | [`MAINTENANCE.md`](MAINTENANCE.md) |

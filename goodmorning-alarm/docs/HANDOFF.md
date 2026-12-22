@@ -168,7 +168,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 - **绝不提交**：`goodmorning-alarm/dyproxy/.env`（Cookie/密钥）、`douyin_cookie_new.env`、`local.properties`、任何抓包 Cookie 文件、个人 VM 密码。`.gitignore` 已排除前两类与 local.properties；提交前用 `git status` 确认。
 - 仓库里**没有**任何线上可用 Cookie；新接手者自备抖音**专用小号**在 App 内登录即可。
 - 历史文档/日志中的 IP 已脱敏为 `<旧云服务器IP>` 等；旧 dyproxy VM（本地 VMware）与旧云服务器已到期/不再使用，如需旧方案按 `dyproxy/README.md`、`DEPLOY.md` 重新部署，`.env.example` 有模板。
-- 调试附件（APK、手机日志、截图）不随仓库提交，单独打包交接；本仓库 `docs/dev-log/` 保留脱敏后的 2026-12-20 / 2026-12-22 开发日志。
+- 交接附件（含 `app-debug-2.3.0.apk`、手机运行日志样本、界面截图，**不含任何 Cookie/env/密钥**）已随仓库保存在 `docs/handoff/Goodmorning-v2.3.0-交接附件.zip`（约 19MB），同目录 `交接附件说明.md` 为清单；原工作区 `handoff/` 留有同一份解包文件。`docs/dev-log/` 保留脱敏后的 2026-12-20 / 2026-12-22 开发日志。
 
 ## 8. 修改记录去哪看
 - `git log --oneline`：58+ 提交，最近 12 月提交说明含设计动机；`git show <hash>` 看单次改动。
