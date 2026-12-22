@@ -4,6 +4,59 @@
 
 ---
 
+## 2.3.0 — 2026-12-22 · 无服务器 WebView 直抓 + 两档精确闹钟同步 + 响铃不联网（交接基线）
+
+> 覆盖 2026-12-20 ~ 12-22 全部改动（`b387f55` … `358b495`）；完整决策与验证记录见 `docs/dev-log/2026-12-20.md`、`docs/dev-log/2026-12-22.md`，接手先读 `docs/HANDOFF.md`。
+> 版本号 `2.2.2 → 2.3.0`（`versionName 2.3.0` / `versionCode 20300`，`Constants.APP_VERSION` 同步）。
+
+### 新增：App 内 WebView 直抓数据源（不再依赖服务器，用于应对抖音机房 IP 风控）
+- `ui/probe/WebProbeScreen.kt`（`05176ac`）：设置 → 关于 →「WebView 抓取测试（PoC）」页，页面内登录、查看登录态/feed 摘要、重载/刷新/清除登录态。
+- `network/WebViewFeedFetcher.kt` + `network/DouyinFeedMapper.kt`（`d6855fe`）：App 进程内系统 WebView 加载博主主页并抓 `/aweme/v1/web/aweme/post/`，映射为 `VideoItem`；设置页新增「本机直抓（WebView）」开关（`localWebViewFetch`）。
+- 抓取方式改 **JS 注入读响应**（`6178511`）：`WebViewCompat.addDocumentStartJavaScript` 注入 XHR/fetch hook（不支持则回退页面回调注入），响应经 `@JavascriptInterface` 回传；请求完全由 Chromium 自己发出（无 OkHttp 重放），登录态与抓取测试页共用 WebView Cookie。
+- `dyproxy` 新增 `USER_DATA_DIR` 持久档案模式（`b387f55`），仅作可选历史方案保留；App 2.3.0 默认不依赖 dyproxy/RSSHub。
+
+### 定时同步：三档 WorkManager → 两档 AlarmManager 精确闹钟（`1e47fb8`）
+- 废弃 05:30 / 12:00 / 21:00 三档（`WorkManager` 在 Doze 下会被拖到 08:30，见 12-22 事故）。
+- 改为两档精确闹钟（`setExactAndAllowWhileIdle`，无精确权限降级）：
+  - **00:10 档**：先清空旧缓存再直接抓（`SyncEngine.sync(clearBefore = true)`）；失败时本地为空 → 响铃走空音频分支；
+  - **03:00 档**：`syncIfNoTodayContent()`，本地已有「内容日期 == 今天」的可播视频则跳过（不联网），没有才抓。
+- 到点**先续期下一档再执行**（`66276b9`）：即使本次广播任务超时被杀，03:00 那档也已排上；结束时再覆盖一次（幂等）。
+- 每次只下载并保留最新 **1 条**（`Constants.CACHE_KEEP_COUNT 3 → 1`，`fa028cc`）：流量/请求降为约 1/3。
+- 每档时刻加 **±5 分钟确定性抖动**（`fa028cc`、`ec7880c`）：偏移由「日期 + 档位」哈希取模，取 −5..−1 / +1..+5 分钟（排除 0，每天不落整点；00:10→00:05~00:15，03:00→02:55~03:05）；同一天同一档重复调度结果一致不漂移，跨日不同。
+- `AlarmReceiver` 新增 `ACTION_SYNC` 处理（`goAsync` + IO 协程 + 3 分钟 `PARTIAL_WAKE_LOCK`）；`BootReceiver`/启动自检/响铃停止均补排（`scheduleNext`）。
+- 同步互斥 `syncMutex` 保留，串行定时同步与手动同步。
+
+### 内容日期与命名（`1e47fb8`）
+- 新增 `TimeUtils.contentDate / contentDateLabel`：本地发布 00:00–04:59 → 内容日期 = 发布当天；其它时间 → 发布日 + 1 天（实测博主 23:00–23:28 发次日早安、凌晨 01:27 发当天内容）。
+- 下载文件名改为「内容日期」：`M月d日.mp4`（如 `12月22日.mp4`），重名/占用时追加 aweme_id 尾号避让。
+- 同步状态显示值（绿色「成功」徽章后）改为最新可播缓存对应的 `内容日期.mp4`。
+- `SelectionPolicy` 重写：按内容日期选片，只返回 `TODAY` / `EMPTY`（不再 `CACHED` 播旧一期，也不再 `FALLBACK` 选片）。
+
+### 响铃：不再联网检测；无当天内容走「空音频 + 仅副音频」（`1e47fb8`）
+- `AlarmService.selectAndPlay()` 删除响铃现场同步两段（空缓存 8s 限时同步、无当天视频 12s 轻量同步）与 Doze 判断；同时移除 `SyncEngine.syncTopN`。
+- 无当天内容（`EMPTY`）→ `startSilenceMain()`：主音频 = `assets/empty_30s.wav`（30 秒静音，循环，不会自然播完）；副音频按设置循环播放，用户只听到副音频；通知标题「今日内容未就绪」。
+- 未启用副音频 / 副音频起播失败 / 空音频模式下副音频中断 → 系统铃声兜底，绝不哑火；`AlarmPlayer.playFile(loop = true)` 支持循环。
+- 修复（`1d42bc5`）：重播第二轮起先以正常音量衬托 `ambientLeadSeconds` 再起播主音频（之前直接重播跳过衬托）；HyperOS 超级岛/锁屏「暂停」按钮改为停止整场（`MediaSession.onPause → handleStop`；必须保留 PLAY/PAUSE/PLAY_PAUSE/STOP/SEEK_TO actions，否则超级岛无按钮）。
+- 修复（`f73bd58`）：08:30 事故——定时同步与响铃现场同步并发，全量同步先写入新片导致现场同步判「无新视频」，旧快照选片播了昨天；现场同步后置为无条件重读候选，并加 `syncMutex`（后续 1e47fb8 已删现场同步）。
+
+### 状态显示与提醒（`358b495`）
+- 新增 `data/repo/TodayContentState.kt`（`TodayContentEvaluator`）：主页状态卡与设置页新增「今日内容」行——绿色「已就绪 · 12月22日.mp4」；红色「未就绪 · 缓存为 …（响铃只播副音频）」/「未就绪 · 暂无缓存（响铃只播副音频）」；「已缓存 N 条视频」只计本地文件存在的可播条目。
+- 新增 `sync/SyncNotifier.kt`：定时同步失败 → 静默通知「今日视频同步失败」；03:00 跑完仍无当天内容 → 「今日内容尚未就绪」；内容就绪/跳过 → 清旧提醒；00:10 成功但博主未发不打扰。点通知带 `EXTRA_OPEN_WEB_PROBE` → `MainActivity` → `AppNavHost` 直达「WebView 抓取测试」页重新登录。
+- 清理：删 `VideoDao.latestDownloaded / latestDownloadedOnDate`、`VideoRepository.latestDownloaded / latestDownloadedOn`、`Constants.SOURCE_CACHED`。
+- 文案：使用说明 `usage_s3_p2`、`usage_s5_q2` 等与 2.3.0 行为同步；`README.md`、`docs/使用说明书.md`、`docs/HANDOFF.md`、`docs/dev-log/` 同步更新。
+
+### 测试与验证
+- 单元测试：91 → **102 条**（SelectionPolicy 按内容日期重写；新增内容日期/跨月跨年、±5 抖动确定性、今日内容状态、Constants 等用例），全部通过。
+- 真机（Redmi K80 Pro / HyperOS OS4.0.4.0，Android 17）验证：
+  - `dumpsys alarm`：SYNC 精确闹钟 `2026-12-23 00:15`（+5 抖动，`window=0 exactAllowReason=policy_permission`）、每日 RING `08:30`；
+  - 有当天内容测试响铃：命中 `12月22日.mp4` 正常起播/停止；
+  - 清缓存后测试响铃：`候选 0 条` → `无当天内容 → 空音频占位，仅副音频出声`，`empty_30s.wav（循环=true）` + 副音频循环，停止正常；
+  - 手动立即同步：下载 `12月22日.mp4` / `12月21日.mp4` / `12月20日.mp4`，日志 `同步结束 ok=true 可用=3 显示=12月22日.mp4`，主屏显示「今日内容 已就绪 · 12月22日.mp4」；
+  - `am start ... --ez open_web_probe true` 实测直达 WebView 抓取测试页（已登录 cookie 6241 字符）。
+- 待首夜验证：`2026-12-23 00:15 / 02:55` 首次真实 Doze 自动同步；失败通知实机触发；缓存从 3 条裁到 1 条真机复测（详见 HANDOFF §6）。
+
+---
+
 ## 2.2.2 — 2026-09-19 · 看门狗改为 Doze 可靠投递 + 修选片竞态双起播
 
 > 依据 `gma-2026-09-19.log` 两份运行日志定位。2.2.1 的看门狗在**设备正常清醒时**有效，

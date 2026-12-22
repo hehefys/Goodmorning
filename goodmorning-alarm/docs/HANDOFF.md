@@ -1,0 +1,177 @@
+# 接手文档（HANDOFF）
+
+> 适用版本：**2.3.0**（`versionCode 20300`）｜基线提交 `358b495` + 文档/版本提交｜标签 `v2.3.0`
+> 最后更新：2026-12-22｜包名 `com.goodmorning.alarm`｜测试机 Redmi K80 Pro（HyperOS OS4.0.4.0 / Android 17）
+
+本文写给第一次接手本项目的人：读完这一篇就能构建、装机、排查、改代码。
+更早时期（RSSHub / dyproxy 三档同步时代）的 `PRD.md`、`ARCHITECTURE.md`、`MAINTENANCE.md` 仍有参考价值，
+但**行为现状以本文和 CHANGELOG 2.3.0 为准**。
+
+---
+
+## 1. 十分钟上手
+
+```bash
+git clone https://gitee.com/hehefys/good-morning-every-day.git     # GitHub 镜像：git@github.com:hehefys/Goodmorning.git
+cd good-morning-every-day/goodmorning-alarm
+# 需要 JDK 17 + Android SDK 35（Windows 用 gradlew.bat，别在 Git Bash 直跑 ./gradlew）
+./gradlew testDebugUnitTest      # 102 条单测，全绿再动手
+./gradlew assembleDebug          # app/build/outputs/apk/debug/app-debug.apk
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+```
+
+装机后首次使用：
+1. 按 App 内「权限引导」完成 5 项：通知、精确闹钟、自启动、省电策略「无限制」、全屏显示通知；最近任务里把 App 上锁（防误清后台/强停）。
+2. 设置 → 数据源 → 打开 **本机直抓（WebView）**；到 **设置 → 关于 → WebView 抓取测试（PoC）** 用**专用小号**登录一次抖音（手机号验证码）。
+3. 页面顶部显示「登录态：已登录（cookie N 字符，含 sessionid_ss）」、点「重载主页」看到 `HTTP=200 bytes≈1.3MB` 即成功。
+4. 回设置页点「立即同步」：绿色成功 + 当天日期文件名（如 `12月22日.mp4`）；主页显示「今日内容 已就绪」。
+
+---
+
+## 2. 当前系统行为（2.3.0 定稿）
+
+### 2.1 数据源：App 内 WebView 直抓（无服务器）
+- `network/WebViewFeedFetcher.kt`：App 进程内系统 WebView 加载 `https://www.douyin.com/user/{secUid}`，
+  通过 `WebViewCompat.addDocumentStartJavaScript` 注入 hook 劫持 XHR/fetch，命中
+  `/aweme/v1/web/aweme/post/` 时把响应文本经 `@JavascriptInterface` 回传。**请求由 Chromium 自己发出**（无 OkHttp 重放）。
+- `network/DouyinFeedMapper.kt`：校验 `status_code`、`author.sec_uid`、取 play 地址、`create_time` → 毫秒，映射成 `VideoItem`。
+- 登录态存在 App 的 WebView Cookie 存储，与「WebView 抓取测试」页共用；有效约 2~3 周。
+- 旧方案 `dyproxy/`（Node.js + Playwright 住宅代理）仅作历史保留，App 当前**不依赖**；设置页 RSSHub 地址仅在关闭「本机直抓」时才走。
+
+### 2.2 内容日期（选片与命名口径）
+- **内容日期** = 视频开头语音「今天是 X 月 X 日」对应的自然日，由发布时间推导（`TimeUtils.contentDate`）：
+  - 本地发布 00:00–04:59 → 内容日期 = 发布当天；
+  - 其它时间（博主通常 23:00–23:28 发次日早安）→ 内容日期 = 发布日 + 1 天；未知（≤0）视为不命中。
+- 下载文件名 = `M月d日.mp4`（`TimeUtils.contentDateLabel`，如 `12月22日.mp4`）；重名时追加 id 尾号避让。
+- 同步状态的显示值（绿色「成功」徽章后）= 最新可播缓存对应的「内容日期.mp4」。
+
+### 2.3 定时同步：两档精确闹钟 + ±5 分钟确定性抖动 + 每次只 1 条
+- `SyncScheduler` 用 `AlarmManager.setExactAndAllowWhileIdle`（无精确权限降级 `setAndAllowWhileIdle`），**不用 WorkManager 定时**（WorkManager 在 Doze 下曾被拖到 08:30，2026-12-22 事故）。
+- 两档：
+  - **00:10 档（slot=0）**：先清空旧缓存再抓（`SyncEngine.sync(clearBefore = true)`）；抓取失败本地即为空 → 早上走空音频分支；
+  - **03:00 档（slot=1）**：`syncIfNoTodayContent()` —— 本地已有「内容日期==今天且文件存在」的视频则跳过不联网，没有才抓。
+- 每档实际时刻带 ±5 分钟抖动（`TimeUtils.syncFireAt` / `nextSyncFire`，由 `"日期#slot".hashCode()` 确定性取 −5..−1 / +1..+5 分钟，排除 0）：
+  00:10 档落在 00:05–00:15，03:00 档落在 02:55–03:05；同一天同一档重复调度结果一致，不漂移；跨日不同。
+- 每次只下载并保留最新 **1 条**（`Constants.CACHE_KEEP_COUNT = 1`；`CacheCleaner.clean()` 保留最新 1 条、清理其余记录与文件）。
+- 到点由 `AlarmReceiver.handleSync` 处理：`goAsync` + IO 协程 + 3 分钟 `PARTIAL_WAKE_LOCK`；**到点先 `scheduleNext` 续期下一档**（即使本次被广播超时掐掉，下一档已排上），结束时再覆盖一次（幂等）。
+- 进程启动自检（`GoodMorningApp`）、开机/改系统时间（`BootReceiver`）、响铃停止（`AlarmService.handleStop`）都会调用 `scheduleNext` 补排。
+
+### 2.4 响铃：不联网，直接播缓存
+- `AlarmService.selectAndPlay()` 只读本地缓存（已删除响铃现场抓取/轻量同步、Doze 判断、`syncTopN`）。
+- `SelectionPolicy.select(playable, today)` 只返回两种结果：
+  - `TODAY`：内容日期 == 今天 → 播当天视频（副音频衬托 → 主音频 → 可重播，沿用原链路）；
+  - `EMPTY`：没有今天内容 → `startSilenceMain()`：
+    - 主音频 = `assets/empty_30s.wav`（30 秒静音，首次使用释放到 `filesDir/empty_30s.wav`，`loop = REPEAT_MODE_ONE`）；
+    - 副音频按用户设置循环播放（`loop = true`），**用户只听到副音频**；通知标题「今日内容未就绪」，灵动岛/超级岛/锁屏暂停=停止整场沿用原逻辑；
+    - 若未启用副音频（或副音频起播失败/中途出错）→ `playFallback()` 系统铃声兜底，绝不哑火。
+- 不限时阶段主音频 30s 静音循环永不结束 → 不会触发 `onMainEnded` 重播/收尾；用户停止/贪睡由现有 `handleStop/handleSnooze` 负责。
+- 每日 08:30（用户设置时间）闹钟仍走 `AlarmScheduler.setAlarmClock`（状态栏闹钟图标、精确唤醒），看门狗 8s + 四级兜底不变。
+
+### 2.5 提醒与状态
+- `SyncNotifier`：
+  - 定时同步失败（网络/登录态/解析为空）→ 静默低优先级通知「今日视频同步失败」，正文含档位与错误码，点通知打开 MainActivity 并**自动跳到 WebView 抓取测试页**；
+  - 03:00 档跑完仍无今天内容 → 「今日内容尚未就绪」通知（也可能是博主当天还没发）；
+  - 今日内容就绪 / 03:00 跳过 → 清除旧提醒；00:10 成功但博主还没发（正常）→ 不打扰，等 03:00。
+  - 通知入口链路：`SyncNotifier` 带 `EXTRA_OPEN_WEB_PROBE` → `MainActivity`（onCreate/onNewIntent）→ `AppNavHost(openWebProbeRequest)` → `LaunchedEffect` 跳 `Routes.WEB_PROBE`。
+- `TodayContentEvaluator.of(videos, today)` → `TodayContentState(ready, todayLabel, latestLabel, playableCount)`；
+  `MainViewModel` / `SettingsViewModel` 订阅 `repository.cachedVideos()` 计算并透出：
+  - 主页状态卡、设置页同步状态下方各一行「今日内容」：绿色「已就绪 · 12月22日.mp4」；红色「未就绪 · 缓存为 12月21日.mp4（响铃只播副音频）」或「未就绪 · 暂无缓存（响铃只播副音频）」。
+  - 「已缓存 N 条视频」只统计本地文件存在的可播条目。
+
+---
+
+## 3. 代码地图
+
+| 路径（`app/src/main/java/com/goodmorning/alarm/`） | 职责 |
+|---|---|
+| `GoodMorningApp.kt` / `MainActivity.kt` | Application（通知渠道、启动自检：重排每日闹钟 + 同步闹钟）/ 单 Activity + 通知跳转标记 |
+| `alarm/AlarmScheduler.kt` | 每日闹钟 `setAlarmClock`、贪睡、看门狗（`setExactAndAllowWhileIdle`）；`canScheduleExact()` |
+| `alarm/AlarmReceiver.kt` | 到点分发：`ACTION_RING`（去重+持锁+启动 AlarmService）、`ACTION_RING_WATCHDOG`、`ACTION_SYNC`（00:10/03:00 定时同步 + 结果提醒） |
+| `alarm/BootReceiver.kt` | 开机/QUICKBOOT/TIME_SET → 恢复每日闹钟 + `SyncScheduler.scheduleNext` |
+| `alarm/SelectionPolicy.kt` | 按内容日期选片：`TODAY` / `EMPTY` |
+| `alarm/RingGuard.kt` / `RingWakeLock.kt` | 到点去重水位 / 响铃唤醒锁 |
+| `sync/SyncScheduler.kt` | 两档同步精确闹钟注册（`nextSyncFire` 抖动）、`syncNow`（WorkManager 手动） |
+| `sync/SyncEngine.kt` | 全量同步（`sync(clearBefore)`）、`syncIfNoTodayContent()`、`hasTodayContent()`；`syncMutex` 串行；内容日期文件名；换博主清缓存；脏数据护栏；`finish` 写同步状态（显示值=内容日期文件名） |
+| `sync/SyncNotifier.kt` | 同步失败/今日未就绪通知（点开跳抓取测试页） |
+| `sync/SyncWorker.kt` | WorkManager 手动同步 worker（发结果通知） |
+| `network/WebViewFeedFetcher.kt` | WebView JS 注入直抓 feed（`addDocumentStartJavaScript` + `@JavascriptInterface`，30s 超时，Mutex 串行） |
+| `network/DouyinFeedMapper.kt` / `FeedModels.kt` | 抖音 JSON → `VideoItem` 映射与校验 |
+| `network/VideoDownloader.kt` / `Http.kt` / `RssFeedParser.kt` | 下载（`.part` + Content-Length + `ftyp` 魔数校验 + 原子改名）/ OkHttp / 旧 RSS 解析 |
+| `playback/AlarmService.kt` | 响铃前台服务：选片→衬托→主音频/空音频占位→停止/贪睡/暂停→通知与媒体会话→兜底（≈1500 行，改动前先读关键方法注释） |
+| `playback/AlarmPlayer.kt` | 主/副双 ExoPlayer（USAGE_ALARM）、渐强、`playFile(loop)`、副音频裁剪/压低/恢复 |
+| `data/db/*` | Room（`videos`、`playback_logs`）；`VideoEntity(id,title,publishTimeMillis,publishDate,pageUrl,videoUrl,localPath,fileSize,downloadedAt)` |
+| `data/prefs/*` | DataStore `Settings`（含 `localWebViewFetch`）/ `SettingsRepository`（`lastSyncAt` 存内容日期文件名） |
+| `data/repo/*` | `VideoRepository`（`playableVideos`/`cachedVideos`/`logPlayback`）、`CacheCleaner`、`TodayContentState.kt`、`BloggerValidator` |
+| `ui/main/*` `ui/settings/*` | 主页/设置页 Compose + ViewModel（含今日内容状态） |
+| `ui/probe/WebProbeScreen.kt` | 「WebView 抓取测试（PoC）」页：WebView 桌面 UA、登录态、feedSummary、重载/刷新/清除登录态按钮 |
+| `ui/navigation/AppNavHost.kt` | 路由：main/settings/permissionGuide/usageGuide/webProbe + `openWebProbeRequest` 自动跳转 |
+| `util/Constants.kt` | 所有常量：同步档位/抖动/缓存条数/空音频/ACTION/通知 id/资源版本号等（改动版本号须同步 `app/build.gradle.kts`） |
+| `util/TimeUtils.kt` | 本地日期、`nextDailyAt`、`contentDate/contentDateLabel`、`nextSyncAt`（无抖动基准）、`syncFireAt/nextSyncFire` |
+| `app/src/main/assets/empty_30s.wav` | 空音频占位（8kHz/16bit/单声道/30s，480,044B；由 Python `wave` 生成；环境无 ffmpeg） |
+| `app/src/test/` | 7 个测试类 102 条：SelectionPolicy / TimeUtils / Constants / DouyinFeedMapper / RssFeedParser / BloggerValidator / TodayContentEvaluator |
+
+---
+
+## 4. 真机调试与运维
+
+### 4.1 adb / 日志
+- 日志文件：App 私有目录 `files/logs/gma-YYYY-MM-DD.log`（保留 7 天）；设置 → 导出运行日志可多选打包导出。
+- adb 读日志（Git Bash）：
+  ```bash
+  export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*'
+  adb exec-out run-as com.goodmorning.alarm cat files/logs/gma-2026-12-23.log | tail -n 40
+  ```
+- 查已注册闹钟：
+  ```bash
+  adb shell "dumpsys alarm | grep -A 2 'action.SYNC' | head -6"   # 期望 origWhen 在 00:05–00:15 / 02:55–03:05，window=0 exactAllowReason=policy_permission
+  ```
+- 关键日志关键字：
+  - 同步：`已调度下一次同步：…（00:10 直接抓，±5 分钟抖动…）`、`00:10 档：已先清空旧缓存…`、`下载完成 12月23日.mp4`、`同步结束 ok=true … 显示=12月23日.mp4`、`03:00 档：本地已有今天…跳过抓取`
+  - 响铃：`选片命中「…」，主音频起播` 或 `无当天内容 → 空音频占位，仅副音频出声`、`停止本次响铃（handleStop，渐弱收尾）`
+- 调试注意：本机数据线 USB 偶发掉线（`adb: device not found`），`adb kill-server && adb start-server` 重连即可；`screencap` 用 `/sdcard` 中转；`input tap` 需开发者选项「USB 调试（安全设置）」开启。
+
+### 4.2 登录态过期（最常见运维）
+1. 收到「今日视频同步失败」/「今日内容尚未就绪」通知 → 点通知；或手动 设置 → 关于 → **WebView 抓取测试（PoC）**。
+2. 顶部「登录态」显示「无 cookie（未登录）」或「cookie N 字符，未见 sessionid_ss」→ 在页面里点抖音右上角「登录」用**专用小号**登录（不要用主号）。
+3. 点「重载主页」→ feedSummary 显示 `HTTP=200 bytes≈1.3MB`、日志 `feed 响应（JS 桥）：chars=…`。
+4. 页面卡住/不弹登录 → 点「清除登录态」后重新登录。
+5. 回设置页「立即同步」验证：成功 + 当天 `M月d日.mp4`；主页今日内容「已就绪」。
+- **不需要**手工改 `.env` / Cookie 文件（那些不属于 App 当前链路）。长期未登录再登录即可，2~3 周一次。
+
+### 4.3 常见故障速查
+| 现象 | 先看 | 处理 |
+|---|---|---|
+| 同步失败 `NETWORK: WebView 抓取超时…` | 是否未登录/登录态过期 | 4.2 重登 |
+| `EMPTY:` / `PARSE:` | 登录态、博主 sec_uid、抖音返回体 | 重登；确认当前博主正确 |
+| 早上只响副音频/系统铃声 | 日志 `无当天内容 → 空音频占位`、`03:00 档` | 看 00:15/02:55 同步日志；重登或等博主发布 |
+| 闹钟不响 | `dumpsys alarm` 是否有 RING；最近任务是否被清（强停会清空全部闹钟） | 权限 5 项 + 最近任务上锁；重新打开 App 触发自检重排 |
+| 同步时间看起来不整点 | 正常：±5 分钟确定性抖动（12-23 00:15/02:55、12-24 00:05/02:56…） | 无需处理 |
+| 设置页不显示已就绪 | 缓存里内容日期不是今天 | 点立即同步或等 00:15/02:55；查看通知 |
+
+---
+
+## 5. 已验证记录（2026-12-22 真机，commit 358b495 前）
+- 安装 75.6MB APK；`dumpsys alarm`：SYNC 闹钟 `2026-12-23 00:15:00`（+5 抖动，window=0 exactAllowReason=policy_permission）、每日 RING `08:30`。
+- 测试响铃（旧缓存 12-21 23:28 发布 → 内容日期 12-22）命中 `TODAY` 正常播放；停止正常。
+- 清缓存后测试响铃：`候选 0 条` → `副音频已启动（循环）` → `开始播放：…/files/empty_30s.wav（渐强=false，循环=true）` → `无当天内容 → 空音频占位，仅副音频出声（…mp3）`；停止正常。
+- 手动「立即同步」（WebView 直抓）：下载 `12月22日.mp4`(4.1MB)/`12月21日.mp4`/`12月20日.mp4`；日志 `同步结束 ok=true 可用=3 显示=12月22日.mp4`；主屏显示「成功 12月22日.mp4」「今日内容 已就绪 · 12月22日.mp4」。
+- 通知跳转：`adb shell am start -n com.goodmorning.alarm/.MainActivity --ez open_web_probe true` 实测直达 WebView 抓取测试页（已登录，cookie 6241 字符）。
+- 单测 102/0/0；版本号 2.3.0 已同步 `Constants.APP_VERSION` 与 `app/build.gradle.kts`。
+
+## 6. 尚未验证 / 待办（接手优先看）
+1. **首次真实 Doze 夜**：`2026-12-23 00:15` 与 `02:55` 两档为 2.3.0 首次息屏自动运行，次日看 `gma-2026-12-23.log` 确认：准点触发、只下载 1 条（`12月23日.mp4`）、03:00 比对/跳过、08:30 响铃。
+2. **失败通知实机触发**：逻辑已编译接通，尚未真的制造失败验证通知样式与点击；可在测试机清登录态后手动把系统时间调到 00:1x 或用调试广播验证。
+3. **手动同步把缓存从 3 条裁成 1 条**：逻辑由 `CACHE_KEEP_COUNT=1` + `CacheCleaner` 保证（单测 Constants 覆盖），真机 UI 点击因当时 adb 掉线未复测；等 00:15 或手动点「立即同步」观察主屏显示「已缓存 1 条视频」。
+4. 可选优化（未做，用户明确暂缓）：03:00 失败后再补抓一次；副音频单轮时长 < 主音频时长时主音频会被反复打断（已知边界，暂不改）；`ARCHITECTURE.md`/`PRD.md`/`MAINTENANCE.md` 内容仍停留在 2.2.x 时代，读时以本文为准。
+
+## 7. 安全与仓库卫生
+- **绝不提交**：`goodmorning-alarm/dyproxy/.env`（Cookie/密钥）、`douyin_cookie_new.env`、`local.properties`、任何抓包 Cookie 文件、个人 VM 密码。`.gitignore` 已排除前两类与 local.properties；提交前用 `git status` 确认。
+- 仓库里**没有**任何线上可用 Cookie；新接手者自备抖音**专用小号**在 App 内登录即可。
+- 历史文档/日志中的 IP 已脱敏为 `<旧云服务器IP>` 等；旧 dyproxy VM（本地 VMware）与旧云服务器已到期/不再使用，如需旧方案按 `dyproxy/README.md`、`DEPLOY.md` 重新部署，`.env.example` 有模板。
+- 调试附件（APK、手机日志、截图）不随仓库提交，单独打包交接；本仓库 `docs/dev-log/` 保留脱敏后的 2026-12-20 / 2026-12-22 开发日志。
+
+## 8. 修改记录去哪看
+- `git log --oneline`：58+ 提交，最近 12 月提交说明含设计动机；`git show <hash>` 看单次改动。
+- `goodmorning-alarm/CHANGELOG.md`：版本级变更（2.3.0 汇总 12-20～12-22 全部改动 + commit hash）。
+- `goodmorning-alarm/docs/dev-log/2026-12-20.md`、`2026-12-22.md`：逐小时调试/事故/验证细节（原 `.workbuddy/memory`，已脱敏归档）。
+- `docs/QA-REPORT*.md`：历史上的日志取证与根因分析（R1/R2/R3）。
