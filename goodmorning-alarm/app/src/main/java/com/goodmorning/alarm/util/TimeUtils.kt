@@ -113,9 +113,15 @@ object TimeUtils {
         } else {
             Constants.SYNC_HOUR_CHECK * 60 + Constants.SYNC_MINUTE_CHECK
         }
-        val span = 2 * Constants.SYNC_JITTER_MINUTES + 1
+        // 取值 −5..−1、+1..+5（排除 0）：每天都不会正好落在整点基准 00:10 / 03:00 上
+        val span = 2 * Constants.SYNC_JITTER_MINUTES
         val hash = "$date#$slot".hashCode()
-        val jitterMin = ((hash % span) + span) % span - Constants.SYNC_JITTER_MINUTES
+        val idx = ((hash % span) + span) % span
+        val jitterMin = if (idx < Constants.SYNC_JITTER_MINUTES) {
+            idx - Constants.SYNC_JITTER_MINUTES
+        } else {
+            idx - Constants.SYNC_JITTER_MINUTES + 1
+        }
         return dayStart + (baseMinute + jitterMin) * 60_000L
     }
 

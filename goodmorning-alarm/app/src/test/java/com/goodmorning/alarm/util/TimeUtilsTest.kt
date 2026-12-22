@@ -263,6 +263,7 @@ class TimeUtilsTest {
                 (TimeUtils.startOfDayMillis(day) + 10 * 60_000L)
         }.toSet()
         assertTrue(offsets.all { it in -5 * 60_000L..5 * 60_000L })
+        assertTrue("抖动不应为 0（每天都不落在整点基准）", offsets.none { it == 0L })
         assertTrue("不同日期应出现不同抖动偏移，实际 $offsets", offsets.size > 1)
     }
 
