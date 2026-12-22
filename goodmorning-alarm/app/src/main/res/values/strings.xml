@@ -29,6 +29,10 @@
     <string name="main_snooze_center_fmt">稍后 %1$s</string>
     <string name="badge_sync_ok">成功</string>
     <string name="badge_sync_fail">失败</string>
+    <string name="main_today_content_label">今日内容</string>
+    <string name="main_today_ready_fmt">已就绪 · %1$s</string>
+    <string name="main_today_not_ready_latest_fmt">未就绪 · 缓存为 %1$s（响铃只播副音频）</string>
+    <string name="main_today_not_ready_empty">未就绪 · 暂无缓存（响铃只播副音频）</string>
 
     <!-- ===== 设置页 V2：博主（DESIGN-V2 §4） ===== -->
     <string name="settings_blogger_title">博主管理</string>
@@ -171,6 +175,12 @@
     <string name="notif_ring_text">响铃中</string>
     <string name="notif_no_today_title">今日内容未就绪</string>
     <string name="notif_no_today_text">空音频占位中，仅播放副音频</string>
+    <!-- 定时同步失败 / 今日内容未就绪的提醒（点通知打开 WebView 抓取测试页） -->
+    <string name="notif_sync_failed_title">今日视频同步失败</string>
+    <string name="notif_sync_failed_text_fmt">%1$s 定时同步失败：%2$s</string>
+    <string name="notif_sync_no_today_title">今日内容尚未就绪</string>
+    <string name="notif_sync_no_today_text_fmt">%1$s 同步完成，但本地还没有今天（%2$s）的内容；响铃将只播副音频</string>
+    <string name="notif_sync_failed_hint">登录态可能已失效，点此打开抓取测试页检查/重新登录</string>
     <string name="notif_snooze_stay_text">稍后提醒中，到点再叫你</string>
     <string name="notif_action_stop">停止</string>
 

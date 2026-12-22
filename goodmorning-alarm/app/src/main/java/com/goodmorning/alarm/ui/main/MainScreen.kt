@@ -605,6 +605,43 @@ private fun StatusCard(uiState: MainViewModel.MainUiState) {
                     )
                 }
             }
+            // 行②·补 今日内容是否就绪（响铃是否会播当天内容；未就绪时只让副音频出声）
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = stringResource(R.string.main_today_content_label),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = Ink60,
+                    modifier = Modifier.weight(1f)
+                )
+                val todayText: String
+                val todayColor: Color
+                when {
+                    uiState.todayReady -> {
+                        todayText = stringResource(R.string.main_today_ready_fmt, uiState.todayLabel)
+                        todayColor = Success
+                    }
+                    uiState.latestLabel.isNotEmpty() -> {
+                        todayText = stringResource(
+                            R.string.main_today_not_ready_latest_fmt, uiState.latestLabel
+                        )
+                        todayColor = ErrorBadge
+                    }
+                    else -> {
+                        todayText = stringResource(R.string.main_today_not_ready_empty)
+                        todayColor = ErrorBadge
+                    }
+                }
+                Text(
+                    text = todayText,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.W600,
+                    color = todayColor,
+                    textAlign = TextAlign.End
+                )
+            }
             // 行③ 缓存条数
             Row(
                 modifier = Modifier.fillMaxWidth(),

@@ -9,15 +9,19 @@ import com.goodmorning.alarm.data.prefs.BloggerEntry
 import com.goodmorning.alarm.data.prefs.Settings
 import com.goodmorning.alarm.data.prefs.SettingsRepository
 import com.goodmorning.alarm.data.repo.BloggerValidator
+import com.goodmorning.alarm.data.repo.TodayContentEvaluator
+import com.goodmorning.alarm.data.repo.TodayContentState
 import com.goodmorning.alarm.data.repo.VideoRepository
 import com.goodmorning.alarm.sync.SyncEngine
 import com.goodmorning.alarm.sync.SyncError
 import com.goodmorning.alarm.util.Constants
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -37,6 +41,10 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
     /** 缓存占用字节数 */
     private val cacheBytes = MutableStateFlow(0L)
+
+    /** 本地缓存状态（可播条数 + 今日内容是否就绪；Room Flow 驱动，同步/清理后自动刷新） */
+    private val todayContent: Flow<TodayContentState> =
+        repository.cachedVideos().map { TodayContentEvaluator.of(it) }
 
     /** 是否正在执行手动同步 */
     private val syncing = MutableStateFlow(false)
@@ -69,20 +77,29 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         /** 地址输入框内容（独立于已保存值，避免每键入一字符就写库） */
         val urlInput: String = "",
         val cacheBytes: Long = 0L,
-        val syncing: Boolean = false
+        val syncing: Boolean = false,
+        /** 今日内容是否就绪（false 时响铃只播副音频） */
+        val todayReady: Boolean = false,
+        /** 今日内容文件名（就绪时非空，如 12月22日.mp4） */
+        val todayLabel: String = "",
+        /** 缓存里最新一期文件名（可能不是今天；无缓存为空串） */
+        val latestLabel: String = ""
     )
 
     private val urlInput = MutableStateFlow("")
 
     val uiState: StateFlow<SettingsUiState> = combine(
-        settingsRepository.settings, urlInput, cacheBytes, syncing
-    ) { settings, input, bytes, isSyncing ->
+        settingsRepository.settings, urlInput, cacheBytes, syncing, todayContent
+    ) { settings, input, bytes, isSyncing, today ->
         SettingsUiState(
             settings = settings,
             // 输入框尚未初始化（首次加载）时显示已保存值
             urlInput = input.ifEmpty { settings.rsshubBaseUrl },
             cacheBytes = bytes,
-            syncing = isSyncing
+            syncing = isSyncing,
+            todayReady = today.ready,
+            todayLabel = today.todayLabel,
+            latestLabel = today.latestLabel
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SettingsUiState())
 

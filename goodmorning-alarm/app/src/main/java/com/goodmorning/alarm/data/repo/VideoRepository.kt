@@ -25,16 +25,9 @@ class VideoRepository(context: Context) {
     /** 全部缓存视频（按发布时间倒序） */
     fun cachedVideos(): Flow<List<VideoEntity>> = videoDao.observeAll()
 
-    /** 最新一条已下载视频（规则②选片输入） */
-    suspend fun latestDownloaded(): VideoEntity? = videoDao.latestDownloaded()
-
-    /** 指定自然日最新一条已下载视频（规则①选片输入） */
-    suspend fun latestDownloadedOn(date: String): VideoEntity? =
-        videoDao.latestDownloadedOnDate(date)
-
     /**
      * 所有“本地文件确实存在”的已下载视频（选片实际候选集）。
- * 文件被系统清理但 DB 记录仍在的脏数据在此过滤，避免选片后播放失败。
+     * 文件被系统清理但 DB 记录仍在的脏数据在此过滤，避免选片后播放失败。
      */
     suspend fun playableVideos(): List<VideoEntity> = withContext(Dispatchers.IO) {
         videoDao.getAll()

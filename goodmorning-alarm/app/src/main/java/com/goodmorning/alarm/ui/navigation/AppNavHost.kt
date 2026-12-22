@@ -7,6 +7,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
@@ -30,10 +31,22 @@ object Routes {
  * Compose 导航：主页 / 设置 / 权限引导 / 使用说明。
  * 统一页面转场（DESIGN-V2 §1.4）：前进从右轻推入 + 淡入，返回反向；
  * 使用 tween 而非弹簧（弹簧转场会来回晃）。
+ *
+ * @param openWebProbeRequest 同步失败提醒通知点入时为 true：自动跳到 WebView 抓取测试页
+ * @param onWebProbeRequestHandled 已消费跳转请求后回调（宿主复位标记，避免反复跳）
  */
 @Composable
-fun AppNavHost() {
+fun AppNavHost(
+    openWebProbeRequest: Boolean = false,
+    onWebProbeRequestHandled: () -> Unit = {}
+) {
     val navController = rememberNavController()
+    LaunchedEffect(openWebProbeRequest) {
+        if (openWebProbeRequest) {
+            navController.navigate(Routes.WEB_PROBE) { launchSingleTop = true }
+            onWebProbeRequestHandled()
+        }
+    }
     NavHost(
         navController = navController,
         startDestination = Routes.MAIN,

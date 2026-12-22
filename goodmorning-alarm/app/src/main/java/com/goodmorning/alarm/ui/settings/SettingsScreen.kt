@@ -63,6 +63,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -367,6 +368,44 @@ fun SettingsScreen(
                             color = Ink60
                         )
                     }
+                }
+
+                // 条目 2·补：今日内容是否就绪（未就绪时响铃只播副音频）
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = stringResource(R.string.main_today_content_label),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = Ink60,
+                        modifier = Modifier.weight(1f)
+                    )
+                    val todayText: String
+                    val todayColor: Color
+                    when {
+                        uiState.todayReady -> {
+                            todayText = stringResource(R.string.main_today_ready_fmt, uiState.todayLabel)
+                            todayColor = Success
+                        }
+                        uiState.latestLabel.isNotEmpty() -> {
+                            todayText = stringResource(
+                                R.string.main_today_not_ready_latest_fmt, uiState.latestLabel
+                            )
+                            todayColor = ErrorBadge
+                        }
+                        else -> {
+                            todayText = stringResource(R.string.main_today_not_ready_empty)
+                            todayColor = ErrorBadge
+                        }
+                    }
+                    Text(
+                        text = todayText,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.W600,
+                        color = todayColor,
+                        textAlign = TextAlign.End
+                    )
                 }
 
                 Spacer(modifier = Modifier.height(12.dp))

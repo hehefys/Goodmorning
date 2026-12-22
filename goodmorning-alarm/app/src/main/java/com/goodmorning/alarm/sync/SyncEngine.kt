@@ -77,19 +77,25 @@ class SyncEngine(context: Context) {
         syncMutex.withLock { syncLocked(clearBefore) }
 
     /**
+     * 本地是否已有「内容日期 == 今天」的可播视频（记录存在且本地文件存在）。
+     * 03:00 比对判据 / 定时同步结果提醒共用。
+     */
+    suspend fun hasTodayContent(): Boolean = withContext(Dispatchers.IO) {
+        val today = TimeUtils.localDate()
+        videoDao.getAll().any { e ->
+            val path = e.localPath
+            !path.isNullOrBlank() && File(path).isFile &&
+                TimeUtils.contentDate(e.publishTimeMillis) == today
+        }
+    }
+
+    /**
      * 03:00 档专用：本地已有「内容日期 == 今天」的可播视频则直接跳过（返回 null，不联网）；
      * 没有才执行一次完整同步（不清缓存）。返回同步结果，跳过时返回 null。
      */
     suspend fun syncIfNoTodayContent(): SyncResult? = syncMutex.withLock {
         val today = TimeUtils.localDate()
-        val hasToday = withContext(Dispatchers.IO) {
-            videoDao.getAll().any { e ->
-                val path = e.localPath
-                !path.isNullOrBlank() && File(path).isFile &&
-                    TimeUtils.contentDate(e.publishTimeMillis) == today
-            }
-        }
-        if (hasToday) {
+        if (hasTodayContent()) {
             AppLogger.i(TAG, "03:00 档：本地已有今天（$today）的内容，跳过抓取")
             return@withLock null
         }

@@ -6,6 +6,8 @@ import androidx.lifecycle.viewModelScope
 import com.goodmorning.alarm.alarm.AlarmScheduler
 import com.goodmorning.alarm.data.prefs.Settings
 import com.goodmorning.alarm.data.prefs.SettingsRepository
+import com.goodmorning.alarm.data.repo.TodayContentEvaluator
+import com.goodmorning.alarm.data.repo.TodayContentState
 import com.goodmorning.alarm.data.repo.VideoRepository
 import com.goodmorning.alarm.util.Permissions
 import com.goodmorning.alarm.util.TimeUtils
@@ -39,8 +41,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** 本地缓存视频条数（Room Flow 驱动，同步/清理后自动刷新） */
-    private val cacheCount: Flow<Int> = repository.cachedVideos().map { it.size }
+    /** 本地缓存状态：可播条数 + 今日内容是否就绪（Room Flow 驱动，同步/清理后自动刷新） */
+    private val todayContent: Flow<TodayContentState> =
+        repository.cachedVideos().map { TodayContentEvaluator.of(it) }
 
     /** 主页展示状态 */
     data class MainUiState(
@@ -56,8 +59,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val exactAlarmGranted: Boolean = true,
         /** 通知权限是否已授予（F5 常驻提醒） */
         val notificationsGranted: Boolean = true,
-        /** V2：本地缓存视频条数（状态卡行③展示） */
-        val cacheCount: Int = 0
+        /** V2：本地缓存视频条数（状态卡行③展示；只数本地文件确实存在的可播条目） */
+        val cacheCount: Int = 0,
+        /** 今日（内容日期 == 今天）是否已有可播缓存：false 时响铃只播副音频 */
+        val todayReady: Boolean = false,
+        /** 今日内容文件名（就绪时非空，如 12月22日.mp4） */
+        val todayLabel: String = "",
+        /** 缓存里最新一期文件名（可能不是今天；无缓存为空串） */
+        val latestLabel: String = ""
     )
 
     /** F5：权限刷新信号（onResume / 引导页返回时 +1，强制立即重算权限标记） */
@@ -68,8 +77,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         ticker,
         AlarmScheduler.snoozeUntilMillis,
         permissionRefresh,
-        cacheCount
-    ) { settings, now, snoozeUntil, _, cached ->
+        todayContent
+    ) { settings, now, snoozeUntil, _, cache ->
         val nextAt = if (settings.alarmEnabled) {
             TimeUtils.nextDailyAt(settings.alarmHour, settings.alarmMinute, now)
         } else 0L
@@ -82,7 +91,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             snoozeUntilMillis = snoozeUntil?.takeIf { it > now },
             exactAlarmGranted = Permissions.canScheduleExactAlarms(app),
             notificationsGranted = Permissions.areNotificationsEnabled(app),
-            cacheCount = cached
+            cacheCount = cache.playableCount,
+            todayReady = cache.ready,
+            todayLabel = cache.todayLabel,
+            latestLabel = cache.latestLabel
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), MainUiState())
 

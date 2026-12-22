@@ -17,15 +17,6 @@ interface VideoDao {
     @Query("SELECT * FROM videos ORDER BY publishTimeMillis DESC")
     fun observeAll(): Flow<List<VideoEntity>>
 
-    @Query("SELECT * FROM videos WHERE localPath IS NOT NULL ORDER BY publishTimeMillis DESC LIMIT 1")
-    suspend fun latestDownloaded(): VideoEntity?
-
-    @Query(
-        "SELECT * FROM videos WHERE localPath IS NOT NULL AND publishDate = :date " +
-            "ORDER BY publishTimeMillis DESC LIMIT 1"
-    )
-    suspend fun latestDownloadedOnDate(date: String): VideoEntity?
-
     @Query("SELECT * FROM videos ORDER BY publishTimeMillis DESC")
     suspend fun getAll(): List<VideoEntity>
 

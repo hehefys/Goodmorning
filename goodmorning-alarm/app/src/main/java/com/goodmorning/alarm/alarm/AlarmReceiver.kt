@@ -8,9 +8,11 @@ import android.os.Looper
 import android.os.PowerManager
 import com.goodmorning.alarm.playback.AlarmService
 import com.goodmorning.alarm.sync.SyncEngine
+import com.goodmorning.alarm.sync.SyncNotifier
 import com.goodmorning.alarm.sync.SyncScheduler
 import com.goodmorning.alarm.util.AppLogger
 import com.goodmorning.alarm.util.Constants
+import com.goodmorning.alarm.util.TimeUtils
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -57,7 +59,7 @@ class AlarmReceiver : BroadcastReceiver() {
         runCatching { SyncScheduler.scheduleNext(appContext) }
             .onFailure { AppLogger.e(TAG, "到点即续期下一档同步失败（结束时还会再试）", it) }
         val pendingResult = goAsync()
-        // 抓取+下载可能持续几十秒（WebView 抓取约 6s、下载 3 条约 10~30s）：
+        // 抓取+下载可能持续数秒到几十秒（WebView 抓取约 6s、只下载 1 条最新视频）：
         // 持 PARTIAL_WAKE_LOCK 防止息屏后 CPU 休眠把网络/WebView 冻住（上限 3 分钟自动释放）
         val wakeLock = runCatching {
             (appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager)
@@ -67,13 +69,18 @@ class AlarmReceiver : BroadcastReceiver() {
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
                 val engine = SyncEngine(appContext)
-                if (slot == Constants.SYNC_SLOT_DAWN) {
+                val result = if (slot == Constants.SYNC_SLOT_DAWN) {
                     engine.sync(clearBefore = true)
                 } else {
                     engine.syncIfNoTodayContent()
                 }
+                handleSyncOutcome(appContext, slot, engine, result)
             } catch (e: Exception) {
                 AppLogger.e(TAG, "定时同步执行异常", e)
+                SyncNotifier.notifyFailure(
+                    appContext, triggerLabel(slot),
+                    "执行异常: ${e.message ?: e.javaClass.simpleName}"
+                )
             } finally {
                 runCatching { SyncScheduler.scheduleNext(appContext) }
                     .onFailure { AppLogger.e(TAG, "续期下一档定时同步失败", it) }
@@ -81,6 +88,35 @@ class AlarmReceiver : BroadcastReceiver() {
                 pendingResult.finish()
             }
         }
+    }
+
+    /** 档位短标签（日志/通知文案用） */
+    private fun triggerLabel(slot: Int): String =
+        if (slot == Constants.SYNC_SLOT_DAWN) "00:10" else "03:00"
+
+    /**
+     * 定时同步结果提醒（只在失败/缺当天内容时打扰，见 [SyncNotifier]）：
+     * - 同步失败（网络 / 登录态失效 / 解析为空）→ 失败通知，点开直达 WebView 抓取测试页；
+     * - 03:00 档跑完仍没有今天的内容 → 「今日内容尚未就绪」通知；
+     * - 今天内容已就绪（含 03:00 比对后跳过）→ 清掉旧提醒；
+     * - 00:10 成功但博主还没发当天内容（正常，03:00 再比对）→ 不打扰。
+     */
+    private suspend fun handleSyncOutcome(
+        appContext: Context,
+        slot: Int,
+        engine: SyncEngine,
+        result: SyncEngine.SyncResult?
+    ) {
+        runCatching {
+            val label = triggerLabel(slot)
+            when {
+                result == null -> SyncNotifier.clear(appContext)
+                !result.ok -> SyncNotifier.notifyFailure(appContext, label, result.msg)
+                engine.hasTodayContent() -> SyncNotifier.clear(appContext)
+                slot == Constants.SYNC_SLOT_CHECK ->
+                    SyncNotifier.notifyNoToday(appContext, label, TimeUtils.localDate())
+            }
+        }.onFailure { AppLogger.w(TAG, "同步结果提醒处理失败", it) }
     }
 
     private fun handleRing(appContext: Context, intent: Intent) {

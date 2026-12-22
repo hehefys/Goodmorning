@@ -186,6 +186,12 @@ object Constants {
     const val SYNC_SLOT_DAWN = 0
     const val SYNC_SLOT_CHECK = 1
 
+    /**
+     * 通知点击「去 WebView 抓取测试页重新登录」的携带标记（MainActivity 消费后跳转并移除）。
+     * 定时同步失败提醒（[com.goodmorning.alarm.sync.SyncNotifier]）使用。
+     */
+    const val EXTRA_OPEN_WEB_PROBE = "open_web_probe"
+
     // ===== 通知 =====
     // v2：渠道创建后声音设置不可变；响铃音频由服务经 USAGE_ALARM 播放，
     // 渠道必须静音避免通知音混入闹钟音，故启用新 ID。
@@ -246,7 +252,6 @@ object Constants {
 
     // ===== 播放来源（PlaybackLog.source 取值） =====
     const val SOURCE_TODAY = "TODAY"
-    const val SOURCE_CACHED = "CACHED"
     const val SOURCE_FALLBACK = "FALLBACK"
     /** 无当天内容：主音频为 30s 空音频、仅副音频出声 */
     const val SOURCE_SILENT = "SILENT"
