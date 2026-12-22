@@ -16,6 +16,8 @@ import com.goodmorning.alarm.util.AppLogger
 import com.goodmorning.alarm.util.Constants
 import com.goodmorning.alarm.util.TimeUtils
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
@@ -66,7 +68,7 @@ class SyncEngine(context: Context) {
     /**
      * 执行一次完整同步。任何异常都在内部消化并转化为 [SyncResult]，绝不向上抛。
      */
-    suspend fun sync(): SyncResult = withContext(Dispatchers.IO) {
+    suspend fun sync(): SyncResult = syncMutex.withLock { withContext(Dispatchers.IO) {
         val settings = settingsRepository.current()
         val baseUrl = settings.rsshubBaseUrl.trimEnd('/')
 
@@ -207,7 +209,7 @@ class SyncEngine(context: Context) {
                 SyncResult(true, available, "同步成功，新增/保有 $successCount 条缓存")
         }
         return@withContext finish(result.ok, result.availableCount, result.msg)
-    }
+    } }
 
     /**
      * 响铃现场用的轻量同步：拉取最新 Feed、只下载 publishTime 较本机最新缓存更新的条目，
@@ -216,7 +218,7 @@ class SyncEngine(context: Context) {
      * 与 [sync] 的区别：[sync] 按发布时间全量下载前 N 条（替换/重下都可能发生），
      * 而本方法只在发现新视频时下载，且不清理旧缓存——避免响铃时把好视频覆盖掉。
      */
-    suspend fun syncTopN(n: Int): Boolean = withContext(Dispatchers.IO) {
+    suspend fun syncTopN(n: Int): Boolean = syncMutex.withLock { withContext(Dispatchers.IO) {
         val settings = settingsRepository.current()
         val baseUrl = settings.rsshubBaseUrl.trimEnd('/')
         val feedUrl = Constants.RSSHUB_ROUTE_TEMPLATE.format(baseUrl, settings.bloggerSecUid)
@@ -275,7 +277,7 @@ class SyncEngine(context: Context) {
         }
         AppLogger.i(TAG, "响铃现场同步完成：新增/下载 $downloaded 条")
         downloaded > 0
-    }
+    } }
 
     // ---- 内部实现 ----
 
@@ -374,5 +376,13 @@ class SyncEngine(context: Context) {
 
     private companion object {
         const val TAG = Constants.TAG_PREFIX + "Sync"
+
+        /**
+         * 同步互斥：定时全量同步（WorkManager 在 Doze 下会被推迟到闹钟时刻才跑）与响铃
+         * 现场轻量同步可能并发（2026-12-22 事故：05:30 档推迟到 08:30 与现场同步同时跑，
+         * 两边各自抓 WebView、全量同步先写入新一期后现场同步判「无新视频」→ 播了昨天那期）。
+         * 串行化后后到者能看到先到者的结果，不再互相打乱「新视频」判断与缓存清理。
+         */
+        private val syncMutex = Mutex()
     }
 }

@@ -493,12 +493,24 @@ class AlarmService : Service() {
                     val syncedNew = withTimeoutOrNull(RING_RESYNC_TIMEOUT_MS) {
                         runCatching { SyncEngine(this@AlarmService).syncTopN(n = 2) }.getOrNull()
                     } ?: false
-                    if (syncedNew) {
-                        videos = repository.playableVideos()
-                        val rerun = selectionPolicy.select(videos, today)
-                        if (rerun.source == SelectionPolicy.Source.TODAY) {
-                            AppLogger.i(TAG, "响铃现场同步拿到当天视频")
-                        }
+                    // 2026-12-22 事故：05:30 档定时同步被 Doze 推迟到 08:30 闹钟时刻，与现场
+                    // 同步并发 —— 它先写入新一期并下载成功，syncTopN 看到「最新缓存已等于拉回
+                    // 的最新」判「无新视频」返回 false；旧代码只在 syncedNew=true 时才重读候选，
+                    // 于是用同步前的旧快照选片，播了昨天那期。现在不论 syncTopN 返回值，
+                    // 都以库里最新可播候选重选一次（别的同步刚写入的也算数）。
+                    val refreshed = repository.playableVideos()
+                    if (refreshed.isNotEmpty()) videos = refreshed
+                    val rerun = selectionPolicy.select(videos, today)
+                    if (rerun.source == SelectionPolicy.Source.TODAY) {
+                        AppLogger.i(
+                            TAG,
+                            "响铃现场同步后重选命中当天视频（syncedNew=$syncedNew，候选 ${videos.size} 条）"
+                        )
+                    } else {
+                        AppLogger.w(
+                            TAG,
+                            "响铃现场同步后仍无当天视频（syncedNew=$syncedNew，source=${rerun.source}，候选 ${videos.size} 条）"
+                        )
                     }
                 }
                 if (settings == null) {
