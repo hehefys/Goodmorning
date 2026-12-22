@@ -26,7 +26,12 @@ class SyncWorker(
 ) : CoroutineWorker(context, params) {
 
     override suspend fun doWork(): Result {
-        val result = SyncEngine(applicationContext).sync()
+        val engine = SyncEngine(applicationContext)
+        val result = engine.sync()
+        // 同步成功且今日内容已就绪 → 顺手清掉之前的「失败/未就绪」提醒通知
+        if (result.ok && engine.hasTodayContent()) {
+            SyncNotifier.clear(applicationContext)
+        }
 
         // 续期下一次定时同步（失败也要续期，形成每日两次的固定节奏）
         SyncScheduler.scheduleNext(applicationContext)
@@ -40,17 +45,16 @@ class SyncWorker(
         val context = applicationContext
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
             ?: return
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
-            nm.createNotificationChannel(
-                NotificationChannel(
-                    Constants.CHANNEL_SYNC,
-                    context.getString(R.string.notif_channel_sync_name),
-                    NotificationManager.IMPORTANCE_LOW
-                ).apply {
-                    description = context.getString(R.string.notif_channel_sync_desc)
-                }
-            )
-        }
+        // minSdk 29：无需再判断 SDK_INT >= O
+        nm.createNotificationChannel(
+            NotificationChannel(
+                Constants.CHANNEL_SYNC,
+                context.getString(R.string.notif_channel_sync_name),
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = context.getString(R.string.notif_channel_sync_desc)
+            }
+        )
         if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return
         if (context.packageManager.checkPermission(
                 android.Manifest.permission.POST_NOTIFICATIONS, context.packageName

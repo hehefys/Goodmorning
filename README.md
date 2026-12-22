@@ -3,13 +3,13 @@
 一个 Android 闹钟 App：**每天早上到点自动播放抖音博主「每日早安」的最新一期视频音频**，
 把刷短视频的习惯变成一个稳定的晨间仪式 —— 不用打开抖音、不用自建服务器、不怕断网。
 
-> 当前版本 **2.3.0**（`versionCode 20300`）｜适用 Android 10+（HyperOS 3.0 深度实测）
+> 当前版本 **2.3.1**（`versionCode 20301`）｜适用 Android 10+（HyperOS 3.0 深度实测）
 > 包名：`com.goodmorning.alarm`｜变更历史见 [`goodmorning-alarm/CHANGELOG.md`](goodmorning-alarm/CHANGELOG.md)
 > **接手开发先读 [`goodmorning-alarm/docs/HANDOFF.md`](goodmorning-alarm/docs/HANDOFF.md)**（现状 / 代码地图 / 排查 / 待办）
 
 ## 它解决什么问题
 
-| 痛点 | 方案（2.3.0 现状） |
+| 痛点 | 方案（2.3.1 现状） |
 |---|---|
 | 早上手动找「每日早安」更新没有？ | 两档精确闹钟同步：**00:10 清旧缓存直接抓** + **03:00 先比对再补抓**，每档带 **±5 分钟**随机抖动；每次只下载并保留最新 **1 条**（`M月d日.mp4`） |
 | 抖音风控（机房 IP 403 / 签名校验） | **不依赖任何服务器**：App 内 WebView 用真实浏览器指纹请求抖音（专用小号登录态），JS 注入读取响应；白天响铃**完全不联网** |
@@ -35,7 +35,7 @@
 │   ├── app/src/main/java/.../sync     #   SyncEngine / SyncScheduler（两档±抖动）/ SyncNotifier
 │   ├── app/src/main/java/.../ui       #   主页 / 设置 / 权限引导 / 使用说明 / WebView 抓取测试页
 │   ├── app/src/main/assets/empty_30s.wav  # 无当天内容时的 30 秒静音占位主音频
-│   ├── app/src/test/                  #   102 条 JVM 单测
+│   ├── app/src/test/                  #   106 条 JVM 单测
 │   ├── docs/                          #   HANDOFF（先读）、PRD、ARCHITECTURE、DESIGN-V2、使用说明书、QA 报告、dev-log
 │   ├── dyproxy/                       #   【历史方案，可选】Node.js + Playwright 代理（Docker/frp），当前 App 不依赖
 │   └── CHANGELOG.md                   #   版本变更记录（逐条带 commit hash）
@@ -48,7 +48,7 @@
 
 ```bash
 cd goodmorning-alarm
-./gradlew testDebugUnitTest     # 102 条 JVM 单测
+./gradlew testDebugUnitTest     # 106 条 JVM 单测
 ./gradlew assembleDebug         # 产物：app/build/outputs/apk/debug/app-debug.apk
 ```
 
@@ -62,7 +62,8 @@ cd goodmorning-alarm
 |---|---|
 | **接手必读：现状 / 代码地图 / 排查 / 待办** | [`goodmorning-alarm/docs/HANDOFF.md`](goodmorning-alarm/docs/HANDOFF.md) |
 | 开发日志（2026-12 详细决策与验证记录） | [`goodmorning-alarm/docs/dev-log/`](goodmorning-alarm/docs/dev-log/) |
-| 交接附件（v2.3.0 APK + 日志 + 截图 zip，不含 Cookie/env） | [`goodmorning-alarm/docs/handoff/`](goodmorning-alarm/docs/handoff/) |
+| 交接附件（v2.3.1 APK + 日志 + 截图 zip，不含 Cookie/env） | [`goodmorning-alarm/docs/handoff/`](goodmorning-alarm/docs/handoff/) |
+| 2.3.1 修复计划与执行结果 | [`goodmorning-alarm/docs/MODIFICATION-PLAN-V2.3.md`](goodmorning-alarm/docs/MODIFICATION-PLAN-V2.3.md) |
 | 版本都改了什么 | [`goodmorning-alarm/CHANGELOG.md`](goodmorning-alarm/CHANGELOG.md) |
 | 功能与使用方法 | [`goodmorning-alarm/docs/使用说明书.md`](goodmorning-alarm/docs/使用说明书.md) |
 | 维护手册（技术栈/历史 bug/迁移） | [`MAINTENANCE.md`](MAINTENANCE.md) |
@@ -71,7 +72,7 @@ cd goodmorning-alarm
 | 旧 dyproxy 代理（可选） | [`goodmorning-alarm/dyproxy/README.md`](goodmorning-alarm/dyproxy/README.md) |
 
 > 注：`ARCHITECTURE.md` / `PRD.md` / `MAINTENANCE.md` 写于 2.2.x（RSSHub/dyproxy 三档同步时期），
-> **数据源、同步时刻、无当天内容行为以 `HANDOFF.md` 与 2.3.0 CHANGELOG 为准**。
+> **数据源、同步时刻、无当天内容行为以 `HANDOFF.md` 与 CHANGELOG 2.3.x 为准**。
 
 ## 许可证
 

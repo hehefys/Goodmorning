@@ -142,12 +142,12 @@ class SyncEngine(context: Context) {
                 is SyncError.Parse -> "PARSE"
                 is SyncError.Empty -> "EMPTY"
             }
-            return@withContext finish(false, 0, "$code:${e.message}")
+            return@withContext finish(false, playableCount(), "$code:${e.message}")
         }
 
         if (items.none { !it.videoUrl.isNullOrBlank() }) {
             return@withContext finish(
-                false, 0,
+                false, playableCount(),
                 "PARSE:条目缺少视频直链（请确认 RSSHub 实例支持 embed=1 或更换自建实例）"
             )
         }
@@ -166,7 +166,10 @@ class SyncEngine(context: Context) {
             }
         }
         if (entities.isEmpty()) {
-            return@withContext finish(false, 0, "PARSE:本次同步无有效视频直链（请确认博主已发布作品）")
+            return@withContext finish(
+                false, playableCount(),
+                "PARSE:本次同步无有效视频直链（请确认博主已发布作品）"
+            )
         }
 
         // 防脏数据护栏（实测服务器地雷）：dyproxy 对无效/拉取失败的账号会兜底返回
@@ -184,7 +187,7 @@ class SyncEngine(context: Context) {
                     "早于本地最新=${TimeUtils.formatShort(localNewest)}"
             )
             return@withContext finish(
-                false, 0,
+                false, playableCount(),
                 "PARSE:上游返回异常数据（最新发布时间早于本地缓存），已保留现有缓存"
             )
         }
@@ -362,16 +365,23 @@ class SyncEngine(context: Context) {
     }
 
     /**
-     * 写入 DataStore 同步状态并返回结果。
-     * 绿色「成功」徽章后面显示的日期 = 内容日期文件名（如 `12月22日.mp4`）：
-     * 取当前最新一条可播缓存按内容日期推导；一条可播缓存都没有时退回当前时间（如 `12-23 00:10`）。
+     * 写入 DataStore 同步状态并返回结果（展示值规则见 [TimeUtils.syncDisplayValue]）：
+     * - 成功：绿色徽章后显示最新可播缓存的内容日期文件名（如 `12月22日.mp4`），无缓存退回当前时间；
+     * - 失败：显示失败时间（如 `12-23 03:00`），不显示旧文件名以免「失败 12月21日.mp4」误导。
      */
     private suspend fun finish(ok: Boolean, availableCount: Int, msg: String): SyncResult {
-        val display = newestContentLabel()
+        val display = TimeUtils.syncDisplayValue(
+            ok,
+            if (ok) newestContentLabel() else null
+        )
         settingsRepository.setSyncResult(ok, msg, display)
         AppLogger.i(TAG, "同步结束 ok=$ok 可用=$availableCount 显示=$display msg=$msg")
         return SyncResult(ok, availableCount, msg)
     }
+
+    /** 当前本地可播（记录存在且文件存在）的视频条数——失败分支也如实回传，不再写死 0 */
+    private suspend fun playableCount(): Int = videoDao.getAll()
+        .count { !it.localPath.isNullOrBlank() && File(it.localPath!!).isFile }
 
     /** 最新可播缓存对应的「内容日期.mp4」展示值 */
     private suspend fun newestContentLabel(): String {

@@ -33,20 +33,27 @@ object SyncScheduler {
     private const val WORK_NAME = "daily_video_sync"
 
     /**
-     * 注册下一次定时同步：00:10 / 03:00 中较近的严格未来时刻。
+     * 注册下一次定时同步：以 [after] 为基准，取 00:10 / 03:00 两档（各含 ±5 分钟确定性抖动）
+     * 中严格晚于 [after] 的最近时刻。
+     *
+     * @param after 基准时刻（默认当前时间）。到点接收器在任务开始时传 `now + 60s`：
+     *        若系统提前数秒投递本次同步，用 now 会把刚触发的当前档又排回来（双跑），
+     *        加 60s 缓冲可确保直接排到下一档。
      * @return true = 已用精确闹钟注册；false = 已降级注册（非精确）或注册失败
      */
-    fun scheduleNext(context: Context): Boolean {
+    fun scheduleNext(
+        context: Context,
+        after: Long = System.currentTimeMillis()
+    ): Boolean {
         val appContext = context.applicationContext
         val manager = appContext.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
         if (manager == null) {
             AppLogger.e(TAG, "AlarmManager 不可用，定时同步未注册")
             return false
         }
-        val now = System.currentTimeMillis()
         // 两档各带 ±5 分钟确定性抖动（由日期+档位哈希决定，同一天同一档重复调度结果一致、不会漂移；
         // 不同日期偏移不同，避免每天固定整点请求）
-        val fire = TimeUtils.nextSyncFire(now)
+        val fire = TimeUtils.nextSyncFire(after)
         val slot = fire.slot
         val nextAt = fire.triggerAt
         val pi = syncPendingIntent(appContext, slot)

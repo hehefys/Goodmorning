@@ -28,12 +28,16 @@ object Http {
             .build()
     }
 
-    /** 抖音视频下载客户端：附加移动端 UA + Referer，长读超时以容纳大文件 */
+    /**
+     * 抖音视频下载客户端：附加移动端 UA + Referer；
+     * `callTimeout(45s)` 给整次下载封顶——只设 readTimeout 管不住「半开连接缓慢滴字节」的无限挂起。
+     */
     val downloadClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(120, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
+            .callTimeout(45, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
             .addInterceptor(DouyinHeaderInterceptor())

@@ -116,7 +116,7 @@ fun WebProbeScreen(onNavigateBack: () -> Unit) {
     val logs = remember { mutableStateListOf<String>() }
     var feedSummary by remember { mutableStateOf("尚未捕获到作品列表（先在下方页面登录）") }
     var cookieInfo by remember { mutableStateOf("登录态：检查中…") }
-    var targetUrl by remember { mutableStateOf("https://www.douyin.com/user/${Constants.SEC_UID}") }
+    var targetUrl by remember { mutableStateOf("") }
     val webViewRef = remember { mutableStateOf<WebView?>(null) }
 
     fun addLog(line: String) {
@@ -127,7 +127,13 @@ fun WebProbeScreen(onNavigateBack: () -> Unit) {
     }
 
     fun refreshCookieInfo() {
-        val c = CookieManager.getInstance().getCookie(targetUrl).orEmpty()
+        val url = targetUrl
+        if (url.isEmpty()) {
+            // 还在读当前博主的 secUid：不查 cookie，避免误报「未登录」
+            cookieInfo = "登录态：检查中…"
+            return
+        }
+        val c = CookieManager.getInstance().getCookie(url).orEmpty()
         cookieInfo = when {
             c.isEmpty() -> "登录态：WebView 无 cookie（未登录）"
             c.contains("sessionid_ss=") -> "登录态：已登录（cookie ${c.length} 字符，含 sessionid_ss）"
@@ -247,7 +253,8 @@ fun WebProbeScreen(onNavigateBack: () -> Unit) {
             ) {
                 Button(onClick = {
                     refreshCookieInfo()
-                    webViewRef.value?.loadUrl(targetUrl)
+                    val url = targetUrl
+                    if (url.isNotEmpty()) webViewRef.value?.loadUrl(url)
                 }) { Text("重载主页") }
                 OutlinedButton(onClick = {
                     refreshCookieInfo()
@@ -255,10 +262,13 @@ fun WebProbeScreen(onNavigateBack: () -> Unit) {
                 }) { Text("刷新当前页") }
                 OutlinedButton(onClick = { clearLogin() }) { Text("清除登录态") }
             }
-            AndroidView(
-                modifier = Modifier.fillMaxSize(),
-                factory = { ctx ->
-                    WebView(ctx).apply {
+            // 等 LaunchedEffect 读出当前博主 secUid 再创建 WebView 并加载：
+            // 避免换博主后首次打开先加载默认博主（旧实现 targetUrl 初始写死 Constants.SEC_UID）。
+            if (targetUrl.isNotEmpty()) {
+                AndroidView(
+                    modifier = Modifier.fillMaxSize(),
+                    factory = { ctx ->
+                        WebView(ctx).apply {
                         settings.javaScriptEnabled = true
                         settings.domStorageEnabled = true
                         settings.useWideViewPort = true
@@ -297,7 +307,8 @@ fun WebProbeScreen(onNavigateBack: () -> Unit) {
                         loadUrl(targetUrl)
                     }
                 }
-            )
+                )
+            }
         }
     }
 }

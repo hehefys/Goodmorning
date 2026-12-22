@@ -19,7 +19,7 @@ object AppLogger {
 
     private const val TAG = "GMA/Logger"
 
-    private val logFormat = SimpleDateFormat("MM-dd HH:mm:ss.SSS", Locale.getDefault())
+    private val logFormat = SimpleDateFormat("MM-dd HH:mm:ss.SSS", Locale.US)
 
     /** 单写线程，保证同一天文件追加的串行性 */
     private val executor: ExecutorService = Executors.newSingleThreadExecutor { runnable ->

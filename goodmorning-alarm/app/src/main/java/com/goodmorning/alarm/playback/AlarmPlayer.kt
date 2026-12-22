@@ -8,6 +8,7 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import com.goodmorning.alarm.util.AppLogger
@@ -34,6 +35,7 @@ import java.io.File
  *   保证任何暂停/恢复序列下最终音量必然达到 100%（E1）；
  * - 播放错误回调由 AlarmService 触发兜底降级（P0-4 绝不哑火）。
  */
+@androidx.annotation.OptIn(UnstableApi::class)
 class AlarmPlayer(private val context: Context) {
 
     /** 播放错误（文件损坏/解码失败等），由外部触发兜底降级 */

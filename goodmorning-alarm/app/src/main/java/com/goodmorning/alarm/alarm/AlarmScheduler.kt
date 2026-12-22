@@ -100,8 +100,11 @@ class AlarmScheduler(private val context: Context) {
      * 注册起播看门狗（delayMs 毫秒后一次性触发，交给 AlarmReceiver 转服务裁决）。
      *
      * 为什么不用协程 delay：CPU 睡眠时 Handler 定时不唤醒（2026-09-19 实测 8s 被拖成 13m46s）。
-     * 这里刻意**不用 setAlarmClock**——那会在状态栏挂一个闹钟图标，而看门狗对外应完全不可见；
-     * 用 allowWhileIdle 系列即可满足「Doze 下按点送达并唤醒 CPU」。
+     * 为什么改用 setAlarmClock：R3 日志证实 `setExactAndAllowWhileIdle` 在深度 Doze 下仍可能
+     * 迟到 15~28 分钟（看门狗形同虚设）；`setAlarmClock` 与主闹钟同一系统通道（Doze 下准点
+     * 唤醒且允许起前台服务）。代价是状态栏短暂出现闹钟图标：正常情况下主音频/副音频出声后
+     * 立即 `cancelWatchdog()` 撤掉，只闪现几秒 —— 2026-12-22 取舍：可靠性优先于短暂图标。
+     * 无精确权限时依次降级 `setExactAndAllowWhileIdle` → `setAndAllowWhileIdle`。
      *
      * @return true = 已成功注册精确闹钟；false = 无精确权限或注册失败，调用方应保留协程 delay 兜底
      */
@@ -115,19 +118,35 @@ class AlarmScheduler(private val context: Context) {
         val pi = watchdogPendingIntent(triggerAt, gen)
         if (canScheduleExact()) {
             runCatching {
-                manager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+                manager.setAlarmClock(
+                    AlarmManager.AlarmClockInfo(triggerAt, alarmInfoPendingIntent()), pi
+                )
             }.onSuccess {
-                AppLogger.i(TAG, "起播看门狗已注册（setExactAndAllowWhileIdle，${delayMs}ms，gen=$gen）")
+                AppLogger.i(TAG, "起播看门狗已注册（setAlarmClock，${delayMs}ms，gen=$gen）")
                 return true
             }.onFailure { e ->
-                AppLogger.w(TAG, "看门狗 setExactAndAllowWhileIdle 失败，降级", e)
+                AppLogger.w(TAG, "看门狗 setAlarmClock 失败，降级 setExactAndAllowWhileIdle", e)
+            }
+            runCatching {
+                manager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+            }.onSuccess {
+                AppLogger.i(
+                    TAG,
+                    "起播看门狗已注册（setExactAndAllowWhileIdle，${delayMs}ms，gen=$gen）"
+                )
+                return true
+            }.onFailure { e ->
+                AppLogger.w(TAG, "看门狗 setExactAndAllowWhileIdle 失败，继续降级", e)
             }
         } else {
             AppLogger.w(TAG, "看门狗缺少精确闹钟权限，降级为非精确（仍保留协程兜底）")
         }
         return runCatching {
             manager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
-            AppLogger.w(TAG, "起播看门狗已注册（setAndAllowWhileIdle 非精确，${delayMs}ms，gen=$gen）")
+            AppLogger.w(
+                TAG,
+                "起播看门狗已注册（setAndAllowWhileIdle 非精确，${delayMs}ms，gen=$gen）"
+            )
             false
         }.onFailure { e -> AppLogger.e(TAG, "看门狗注册失败，退回协程延时", e) }.getOrDefault(false)
     }

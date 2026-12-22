@@ -10,10 +10,10 @@ import java.util.Locale
  */
 object TimeUtils {
 
-    private val dateOnlyFormat = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
-    private val hourMinuteFormat = SimpleDateFormat("HH:mm", Locale.getDefault())
-    private val dateTimeFormat = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault())
-    private val monthDayFormat = SimpleDateFormat("M月d日", Locale.getDefault())
+    private val dateOnlyFormat = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+    private val hourMinuteFormat = SimpleDateFormat("HH:mm", Locale.US)
+    private val dateTimeFormat = SimpleDateFormat("MM-dd HH:mm", Locale.US)
+    private val monthDayFormat = SimpleDateFormat("M月d日", Locale.US)
 
     /** 本地时区自然日 yyyy-MM-dd */
     fun localDate(millis: Long = System.currentTimeMillis()): String =
@@ -35,6 +35,21 @@ object TimeUtils {
     /** MM-dd HH:mm（用于同步状态等简短展示） */
     fun formatShort(millis: Long = System.currentTimeMillis()): String =
         synchronized(dateTimeFormat) { dateTimeFormat.format(Date(millis)) }
+
+    /**
+     * 同步状态展示值（绿色/红色徽章后面的文字）：
+     * - 成功：最新可播内容文件名（如 `12月22日.mp4`）；无缓存时退回当前时间；
+     * - 失败：失败发生的时间（如 `12-23 03:00`），避免显示旧文件名造成「失败 12月21日.mp4」的误导。
+     */
+    fun syncDisplayValue(
+        ok: Boolean,
+        newestContentLabel: String?,
+        now: Long = System.currentTimeMillis()
+    ): String = if (ok) {
+        newestContentLabel?.takeIf { it.isNotEmpty() } ?: formatShort(now)
+    } else {
+        formatShort(now)
+    }
 
     /**
      * 计算每日闹钟的下一次触发时刻（严格未来的最近一次）。

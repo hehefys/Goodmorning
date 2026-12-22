@@ -6,6 +6,9 @@ import android.os.Handler
 import android.os.Looper
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.webkit.WebViewCompat
@@ -42,6 +45,9 @@ object WebViewFeedFetcher {
     private val main = Handler(Looper.getMainLooper())
 
     private var webView: WebView? = null
+
+    /** 当前等待中的抓取；JavaBridge 线程/主线程/协程都会读写 → @Volatile */
+    @Volatile
     private var pending: Pending? = null
 
     private class Pending(
@@ -124,7 +130,10 @@ object WebViewFeedFetcher {
                     )
                     pending = p
                     cont.invokeOnCancellation {
-                        main.post { if (pending === p) pending = null }
+                        main.post {
+                            if (pending === p) pending = null
+                            runCatching { webView?.stopLoading() }
+                        }
                     }
                     AppLogger.i(TAG, "加载博主主页（JS 抓取）：${secUid.take(16)}…")
                     webView?.loadUrl("https://www.douyin.com/user/$secUid")
@@ -132,11 +141,16 @@ object WebViewFeedFetcher {
             }
         }
         if (result == null) {
+            // 超时：置空 pending 并停止页面加载（统一在主线程收尾，避免桥回调继续消费）
             pending = null
+            main.post { runCatching { webView?.stopLoading() } }
+            AppLogger.w(TAG, "抓取超时（${timeoutMs}ms），已停止页面加载")
             throw FetchException(
                 "WebView 抓取超时（${timeoutMs}ms）：可能未登录或登录态失效，请到「设置→关于→WebView 抓取测试」重新登录"
             )
         }
+        // 抓完停掉页面加载（降低后台占用）；下一次抓取会重新 loadUrl
+        main.post { runCatching { webView?.stopLoading() } }
         result
     }
 
@@ -183,8 +197,39 @@ object WebViewFeedFetcher {
                 injectHook(view)
                 AppLogger.i(TAG, "主页加载完成：${view?.title ?: ""}")
             }
+
+            // 主文档加载失败（断网/DNS/连接失败）：立即失败返回，不再傻等 30s 超时
+            override fun onReceivedError(
+                view: WebView?, request: WebResourceRequest?, error: WebResourceError?
+            ) {
+                if (request?.isForMainFrame != true) return
+                failPending("主页加载失败（${error?.errorCode}：${error?.description}）")
+                main.post { runCatching { view?.stopLoading() } }
+            }
+
+            // 渲染进程崩溃/被杀：销毁并置空单例 WebView（下次抓取自动重建），返回 true 避免整 App 闪退
+            override fun onRenderProcessGone(
+                view: WebView?, detail: RenderProcessGoneDetail?
+            ): Boolean {
+                AppLogger.e(
+                    TAG,
+                    "WebView 渲染进程异常退出（didCrash=${detail?.didCrash()}），销毁并重建"
+                )
+                if (webView === view) webView = null
+                runCatching { view?.destroy() }
+                failPending("WebView 渲染进程异常退出，已自动重置，请重试同步")
+                return true
+            }
         }
         webView = wv
+    }
+
+    /** 失败回调（WebViewClient 回调在主线程）：仅当仍是当前请求时消费 pending */
+    private fun failPending(reason: String) {
+        val p = pending ?: return
+        pending = null
+        AppLogger.w(TAG, "抓取失败：$reason")
+        p.onError(reason)
     }
 
     private fun injectHook(view: WebView?) {
@@ -194,6 +239,16 @@ object WebViewFeedFetcher {
     /** FeedBridge 回调（JavaBridge 线程）：把响应文本交给等待中的协程 */
     private fun onBridgeFeed(json: String) {
         val p = pending ?: return
+        if (!DouyinFeedMapper.isUsableFeedResponse(json)) {
+            // 页面可能先发空/无效的同路径请求（前置请求/空列表/status_code 非 0）：
+            // 直接忽略、继续等真正的作品列表响应，避免提前消费 pending
+            AppLogger.w(
+                TAG,
+                "忽略无效/空 feed 响应（chars=${json.length}，" +
+                    "status_code=${DouyinFeedMapper.peekStatusCode(json)}），继续等待"
+            )
+            return
+        }
         val bytes = json.length // 近似字符数，足够判断规模
         main.post {
             if (pending === p) {

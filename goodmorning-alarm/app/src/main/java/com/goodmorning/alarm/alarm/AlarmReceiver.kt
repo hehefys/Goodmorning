@@ -17,6 +17,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * 到点接收器：精确闹钟触发后启动响铃前台服务。
@@ -56,7 +57,8 @@ class AlarmReceiver : BroadcastReceiver() {
         AppLogger.i(TAG, "定时同步到点（$slotName）")
         // 先续期下一档（00:10 到点即排上 03:00）再去干活：万一本次抓取/下载拖得太久
         // 被系统按广播超时掐掉，下一档闹钟也已经牢牢排上了（结束时的 finally 再覆盖一次，幂等）。
-        runCatching { SyncScheduler.scheduleNext(appContext) }
+        // 传 now + 60s 作基准：即使系统提前数秒投递本次，也不会把刚触发的当前档又排回来导致双跑。
+        runCatching { SyncScheduler.scheduleNext(appContext, after = System.currentTimeMillis() + EARLY_FIRE_BUFFER_MS) }
             .onFailure { AppLogger.e(TAG, "到点即续期下一档同步失败（结束时还会再试）", it) }
         val pendingResult = goAsync()
         // 抓取+下载可能持续数秒到几十秒（WebView 抓取约 6s、只下载 1 条最新视频）：
@@ -68,13 +70,28 @@ class AlarmReceiver : BroadcastReceiver() {
         }.onFailure { AppLogger.w(TAG, "定时同步持锁失败（继续执行）", it) }.getOrNull()
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
-                val engine = SyncEngine(appContext)
-                val result = if (slot == Constants.SYNC_SLOT_DAWN) {
-                    engine.sync(clearBefore = true)
-                } else {
-                    engine.syncIfNoTodayContent()
+                // 任务总时限 50s：留出余量在系统后台广播 60s 时限内 finish（下载已改可取消 + callTimeout）
+                val outcome = withTimeoutOrNull(SYNC_TASK_TIMEOUT_MS) {
+                    val engine = SyncEngine(appContext)
+                    val result = if (slot == Constants.SYNC_SLOT_DAWN) {
+                        engine.sync(clearBefore = true)
+                    } else {
+                        engine.syncIfNoTodayContent()
+                    }
+                    Pair(engine, result)
                 }
-                handleSyncOutcome(appContext, slot, engine, result)
+                if (outcome == null) {
+                    AppLogger.e(
+                        TAG,
+                        "定时同步超时（>${SYNC_TASK_TIMEOUT_MS / 1000}s），放弃本轮，等下一档/次日"
+                    )
+                    SyncNotifier.notifyFailure(
+                        appContext, triggerLabel(slot),
+                        "同步超时（>${SYNC_TASK_TIMEOUT_MS / 1000}s）"
+                    )
+                } else {
+                    handleSyncOutcome(appContext, slot, outcome.first, outcome.second)
+                }
             } catch (e: Exception) {
                 AppLogger.e(TAG, "定时同步执行异常", e)
                 SyncNotifier.notifyFailure(
@@ -190,5 +207,15 @@ class AlarmReceiver : BroadcastReceiver() {
 
         /** 定时同步持锁上限（防止极端情况永不释放） */
         const val SYNC_WAKELOCK_TIMEOUT_MS = 3 * 60_000L
+
+        /** 到点续期下一档时的基准缓冲：跳过「刚触发的当前档」，防系统提前投递造成双跑 */
+        const val EARLY_FIRE_BUFFER_MS = 60_000L
+
+        /**
+         * 单次定时同步任务总时限 50s：系统对后台广播（含 goAsync）约 60s 超时，
+         * 留 10s 余量保证 finally 里的续期/放锁/finish 一定执行。
+         * 配合 WebView 抓取 30s 超时 + 下载可取消（callTimeout 45s）一起收口。
+         */
+        const val SYNC_TASK_TIMEOUT_MS = 50_000L
     }
 }

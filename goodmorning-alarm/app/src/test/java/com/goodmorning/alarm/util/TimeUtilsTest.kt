@@ -295,4 +295,34 @@ class TimeUtilsTest {
         assertEquals("01:00", TimeUtils.formatCountdownHm(3_600_000L))
         assertEquals("01:30", TimeUtils.formatCountdownHm(5_400_000L))
     }
+
+    // ---- syncDisplayValue（成功=最新内容文件名；失败=失败时间）----
+
+    @Test
+    fun `同步成功展示最新内容文件名_失败展示失败时间`() {
+        val now = at(2026, 12, 23, 3, 0)
+        assertEquals("12月22日.mp4", TimeUtils.syncDisplayValue(true, "12月22日.mp4", now))
+        // 成功但无缓存：退回当前时间
+        assertEquals("12-23 03:00", TimeUtils.syncDisplayValue(true, "", now))
+        assertEquals("12-23 03:00", TimeUtils.syncDisplayValue(true, null, now))
+        // 失败：即使有旧内容文件名也不显示，避免「失败 12月21日.mp4」误导
+        assertEquals("12-23 03:00", TimeUtils.syncDisplayValue(false, "12月21日.mp4", now))
+    }
+
+    @Test
+    fun `提前投递加60秒缓冲后跳过当前档_避免双跑`() {
+        val f1 = TimeUtils.nextSyncFire(at(2026, 8, 27, 23, 0))
+        assertEquals(Constants.SYNC_SLOT_DAWN, f1.slot)
+
+        // 模拟系统提前 5s 投递：以 now 为基准会再次选中刚触发的同一档（双跑根源）
+        val earlyNow = f1.triggerAt - 5_000L
+        val withoutBuffer = TimeUtils.nextSyncFire(earlyNow)
+        assertEquals(Constants.SYNC_SLOT_DAWN, withoutBuffer.slot)
+        assertEquals(f1.triggerAt, withoutBuffer.triggerAt)
+
+        // 接收器用 now + 60s 作基准 → 跳过当前档，直接排下一档（03:00）
+        val withBuffer = TimeUtils.nextSyncFire(earlyNow + 60_000L)
+        assertEquals(Constants.SYNC_SLOT_CHECK, withBuffer.slot)
+        assertTrue(withBuffer.triggerAt > f1.triggerAt)
+    }
 }

@@ -487,7 +487,20 @@ class AlarmService : Service() {
                     AppLogger.i(TAG, "选片链路已被新一场接管（gen=$gen → 当前 $sessionSeq），放弃起播")
                     return@launch
                 }
-                startMainWith(videos, today, settings ?: Settings())
+                val activeSettings = settings ?: Settings()
+                // 次日每日闹钟「响铃开始即续期」（R3 P0-3）：不再只依赖 handleStop 的渐弱回调。
+                // 响铃瞬间已到今天的触发时刻，nextDailyAt 严格取未来 → 必然排到明天同一时刻；
+                // 即使随后读盘卡住 / 进程被回收，明天闹钟也已排上（收尾还会再排一次，幂等）。
+                if (activeSettings.alarmEnabled) {
+                    runCatching {
+                        alarmScheduler.scheduleNextDaily(
+                            activeSettings.alarmHour, activeSettings.alarmMinute
+                        )
+                    }.onFailure {
+                        AppLogger.e(TAG, "响铃开始续期次日闹钟失败（收尾还会再试）", it)
+                    }
+                }
+                startMainWith(videos, today, activeSettings)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -555,12 +568,12 @@ class AlarmService : Service() {
     private fun startSilenceMain(settings: Settings) {
         val silence = silenceFile()
         if (silence == null) {
-            playFallback("无当天内容且空音频不可用")
+            fallbackNoToday("无当天内容且空音频不可用")
             return
         }
         if (!(settings.ambientEnabled && settings.ambientUri.isNotBlank())) {
             AppLogger.w(TAG, "无当天内容且未配置副音频 → 系统铃声兜底")
-            playFallback("无当天内容且未配置副音频")
+            fallbackNoToday("无当天内容且未配置副音频")
             return
         }
         val ambientOk = runCatching {
@@ -575,7 +588,7 @@ class AlarmService : Service() {
         }.onFailure { AppLogger.w(TAG, "空音频模式副音频起播失败 → 系统铃声兜底", it) }
             .getOrDefault(false)
         if (!ambientOk) {
-            playFallback("空音频模式副音频起播失败")
+            fallbackNoToday("空音频模式副音频起播失败")
             return
         }
         silenceMain = true
@@ -593,7 +606,7 @@ class AlarmService : Service() {
             runCatching { player.stopAmbient() }
             silenceMain = false
             mainStarted = false
-            playFallback("空音频起播失败: ${it.message ?: it.javaClass.simpleName}")
+            fallbackNoToday("空音频起播失败: ${it.message ?: it.javaClass.simpleName}")
             return
         }
         updateNotificationContent(
@@ -708,7 +721,33 @@ class AlarmService : Service() {
      *
      * 已试过仍失败 / 无铃声 URI / 播放异常 → 直接进第四级 ToneGenerator 蜂鸣。
      */
-    private fun playFallback(reason: String) {
+    /**
+     * 兜底路径（无当天内容分支进入）：通知文案同步为「今日内容未就绪」，
+     * 避免兜底后通知还停在默认的「响铃中」。
+     */
+    private fun fallbackNoToday(reason: String) {
+        playFallback(
+            reason,
+            notifTitle = getString(R.string.notif_no_today_title),
+            notifText = getString(R.string.notif_no_today_text)
+        )
+    }
+
+    private fun playFallback(
+        reason: String,
+        notifTitle: String? = null,
+        notifText: String? = null
+    ) {
+        // 兜底路径统一刷新通知文案（如无当天内容走副音频/空音频失败时显示「今日内容未就绪」）
+        if (notifTitle != null && notifText != null) {
+            runCatching { updateNotificationContent(notifTitle, notifText) }
+                .onFailure { AppLogger.w(TAG, "兜底通知文案刷新失败", it) }
+        }
+        // 兜底铃声已在播放 → 忽略重复兜底，防止看门狗/异常回调把它降级成蜂鸣
+        if (fallbackEngaged.get() && systemRingtone?.isPlaying == true) {
+            AppLogger.i(TAG, "兜底铃声已在播放，忽略重复兜底（$reason）")
+            return
+        }
         val alarmUri: Uri? = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
         val ringtoneUri = alarmUri ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
         if (ringtoneUri == null || ringtoneAttempted) {
@@ -741,6 +780,10 @@ class AlarmService : Service() {
             return
         }
 
+        // 兜底已接管本场：置位并撤看门狗 —— 否则 8s 后看门狗再次进入 playFallback，
+        // 因 ringtoneAttempted=true 直接降级到 ToneGenerator 蜂鸣，把正常系统铃声停掉。
+        fallbackEngaged.set(true)
+        cancelWatchdog()
         serviceScope.launch {
             runCatching { repository.logPlayback(null, Constants.SOURCE_FALLBACK) }
                 .onFailure { AppLogger.w(TAG, "记录兜底播放日志失败", it) }
@@ -750,6 +793,8 @@ class AlarmService : Service() {
 
     /** 第四级兜底：ToneGenerator 蜂鸣循环，绝不哑火的最后防线 */
     private fun playToneFallback(reason: String) {
+        fallbackEngaged.set(true)
+        cancelWatchdog()
         stopToneFallback()
         val generator = try {
             ToneGenerator(AudioManager.STREAM_ALARM, Constants.TONE_VOLUME)
@@ -868,7 +913,7 @@ class AlarmService : Service() {
             runCatching { player.stop() }
             mainStarted = false
             if (fallbackEngaged.compareAndSet(false, true)) {
-                playFallback("空音频模式副音频中断")
+                fallbackNoToday("空音频模式副音频中断")
             }
             return
         }
@@ -1181,10 +1226,13 @@ class AlarmService : Service() {
             fadeOutThen {
                 // O1 加固：读设置/续期调度任一失败也只记日志，
                 // 用户按下的「停止」必须生效——通知要撤、服务要停。
+                // 用带超时 + 上次值的 readSettingsOrLast()，避免收尾读盘挂起拖住续期与 finishForeground。
                 runCatching {
-                    val settings = settingsRepository.current()
-                    if (settings.alarmEnabled) {
-                        // 每日自续期：响完算明天同一时刻再 setExact
+                    val settings = readSettingsOrLast()
+                    if (settings == null) {
+                        AppLogger.w(TAG, "停止收尾读设置超时且无缓存值，跳过续期（响铃开始时已排过）")
+                    } else if (settings.alarmEnabled) {
+                        // 每日自续期（与响铃开始时的续期幂等）：响完算明天同一时刻再 setExact
                         alarmScheduler.scheduleNextDaily(settings.alarmHour, settings.alarmMinute)
                     }
                 }.onFailure {
@@ -1314,34 +1362,43 @@ class AlarmService : Service() {
 
     private fun startForegroundCompat() {
         val notification = buildRingingNotification()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            ServiceCompat.startForeground(
-                this, Constants.NOTIF_ID_RINGING, notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
-            )
-        } else {
-            startForeground(Constants.NOTIF_ID_RINGING, notification)
-        }
+        // minSdk 29（Android 10）已支持带类型的 startForeground
+        ServiceCompat.startForeground(
+            this, Constants.NOTIF_ID_RINGING, notification,
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+        )
     }
 
     /** 选片出结果后把视频标题/日期刷进通知（同 ID 覆盖） */
     private fun updateNotificationContent(title: String, text: String) {
         lastNotifTitle = title
         lastNotifText = text
-        runCatching {
-            NotificationManagerCompat.from(this)
-                .notify(Constants.NOTIF_ID_RINGING, buildRingingNotification(title, text))
-        }.onFailure { AppLogger.w(TAG, "更新响铃通知失败", it) }
+        notifyRinging(buildRingingNotification(title, text), "更新响铃通知失败")
     }
 
     /** 暂停/继续后重建通知：按钮文案（暂停⇄继续）与媒体样式同步刷新 */
     private fun rebuildRingingNotification() {
         val title = lastNotifTitle ?: getString(R.string.notif_ring_title)
         val text = lastNotifText ?: getString(R.string.notif_ring_text)
+        notifyRinging(buildRingingNotification(title, text), "重建响铃通知失败")
+    }
+
+    /**
+     * 更新响铃通知（同 ID 覆盖）。
+     * API 33+ 必须先在代码里检查 POST_NOTIFICATIONS 再 notify（Lint MissingPermission）；
+     * 没权限时前台服务仍可凭 startForeground 展示初始通知，只是无法刷新内容，忽略即可。
+     */
+    private fun notifyRinging(notification: Notification, failMsg: String) {
         runCatching {
-            NotificationManagerCompat.from(this)
-                .notify(Constants.NOTIF_ID_RINGING, buildRingingNotification(title, text))
-        }.onFailure { AppLogger.w(TAG, "重建响铃通知失败", it) }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
+                PackageManager.PERMISSION_GRANTED
+            ) {
+                AppLogger.w(TAG, "$failMsg（无通知权限，跳过刷新）")
+                return@runCatching
+            }
+            NotificationManagerCompat.from(this).notify(Constants.NOTIF_ID_RINGING, notification)
+        }.onFailure { AppLogger.w(TAG, failMsg, it) }
     }
 
     /**

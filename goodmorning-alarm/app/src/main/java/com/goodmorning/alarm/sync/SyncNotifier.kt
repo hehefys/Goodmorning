@@ -72,17 +72,16 @@ object SyncNotifier {
         runCatching {
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
                 ?: return
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                nm.createNotificationChannel(
-                    NotificationChannel(
-                        Constants.CHANNEL_SYNC,
-                        context.getString(R.string.notif_channel_sync_name),
-                        NotificationManager.IMPORTANCE_LOW
-                    ).apply {
-                        description = context.getString(R.string.notif_channel_sync_desc)
-                    }
-                )
-            }
+            // minSdk 29：无需再判断 SDK_INT >= O
+            nm.createNotificationChannel(
+                NotificationChannel(
+                    Constants.CHANNEL_SYNC,
+                    context.getString(R.string.notif_channel_sync_name),
+                    NotificationManager.IMPORTANCE_LOW
+                ).apply {
+                    description = context.getString(R.string.notif_channel_sync_desc)
+                }
+            )
             if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return
             if (Build.VERSION.SDK_INT >= 33 &&
                 ContextCompat.checkSelfPermission(

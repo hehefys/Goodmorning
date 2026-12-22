@@ -1,11 +1,11 @@
 # 接手文档（HANDOFF）
 
-> 适用版本：**2.3.0**（`versionCode 20300`）｜基线提交 `358b495` + 文档/版本提交｜标签 `v2.3.0`
-> 最后更新：2026-12-22｜包名 `com.goodmorning.alarm`｜测试机 Redmi K80 Pro（HyperOS OS4.0.4.0 / Android 17）
+> 适用版本：**2.3.1**（`versionCode 20301`）｜基线：`v2.3.0`（`146d8bc`）+ 2.3.1 修复/文档提交｜标签 `v2.3.1`
+> 最后更新：2026-12-22 晚｜包名 `com.goodmorning.alarm`｜测试机 Redmi K80 Pro（HyperOS OS4.0.4.0 / Android 17）
 
 本文写给第一次接手本项目的人：读完这一篇就能构建、装机、排查、改代码。
 更早时期（RSSHub / dyproxy 三档同步时代）的 `PRD.md`、`ARCHITECTURE.md`、`MAINTENANCE.md` 仍有参考价值，
-但**行为现状以本文和 CHANGELOG 2.3.0 为准**。
+但**行为现状以本文和 CHANGELOG 2.3.x 为准**。
 
 ---
 
@@ -15,7 +15,7 @@
 git clone https://gitee.com/hehefys/good-morning-every-day.git     # GitHub 镜像：git@github.com:hehefys/Goodmorning.git
 cd good-morning-every-day/goodmorning-alarm
 # 需要 JDK 17 + Android SDK 35（Windows 用 gradlew.bat，别在 Git Bash 直跑 ./gradlew）
-./gradlew testDebugUnitTest      # 102 条单测，全绿再动手
+./gradlew testDebugUnitTest      # 106 条单测，全绿再动手
 ./gradlew assembleDebug          # app/build/outputs/apk/debug/app-debug.apk
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
@@ -28,7 +28,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 ---
 
-## 2. 当前系统行为（2.3.0 定稿）
+## 2. 当前系统行为（2.3.x 定稿，2.3.1 修复）
 
 ### 2.1 数据源：App 内 WebView 直抓（无服务器）
 - `network/WebViewFeedFetcher.kt`：App 进程内系统 WebView 加载 `https://www.douyin.com/user/{secUid}`，
@@ -78,6 +78,16 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
   - 主页状态卡、设置页同步状态下方各一行「今日内容」：绿色「已就绪 · 12月22日.mp4」；红色「未就绪 · 缓存为 12月21日.mp4（响铃只播副音频）」或「未就绪 · 暂无缓存（响铃只播副音频）」。
   - 「已缓存 N 条视频」只统计本地文件存在的可播条目。
 
+### 2.6 2.3.1 可靠性修复（2026-12-22 晚，按 `docs/MODIFICATION-PLAN-V2.3.md` 执行）
+- **兜底不再被看门狗切蜂鸣**：`playFallback()`/`playToneFallback()` 统一置 `fallbackEngaged` 并 `cancelWatchdog()`；系统铃声已在播时忽略重复兜底；无当天内容分支兜底会刷新通知为「今日内容未就绪」。
+- **次日每日闹钟双保险**：`selectAndPlay()` 起播前就 `scheduleNextDaily`（响铃开始即续期，不必等 `handleStop` 渐弱回调）；`handleStop` 用 `readSettingsOrLast()` 带超时读设置。
+- **看门狗投递**：`scheduleWatchdog()` 改 `setAlarmClock` 优先（失败回退 `setExactAndAllowWhileIdle` → `setAndAllowWhileIdle`），避免深度 Doze 下看门狗迟到；两档定时同步仍用 `setExactAndAllowWhileIdle`（待真机整夜数据决策）。
+- **WebView 抓取**：`pending` volatile；主文档 `onReceivedError` 快速失败；`onRenderProcessGone` 销毁 WebView 并自动重建；JS 桥先过 `DouyinFeedMapper.isUsableFeedResponse()`（忽略空/无效响应）；超时与抓完都 `stopLoading`。
+- **下载**：`downloadClient.callTimeout(45s)`；`VideoDownloader` 改可取消 `suspend`（取消即 `call.cancel()` + 删 `.part`），所有异常清 `.part`。
+- **定时同步执行**：`handleSync` 到点按 `now+60s` 续期下一档（防提前投递双跑）；同步任务 50s 总超时，超时发失败提醒且 `finally` 仍续期/放锁/finish。
+- **状态/通知/测试页**：同步失败显示失败时间（`TimeUtils.syncDisplayValue`）而非旧文件名；失败分支 `availableCount` 取真实可播数；手动同步/Worker 成功后清旧提醒；WebProbe 等读出当前博主 `secUid` 再创建并加载 WebView。
+- **Lint 清零**：`lintDebug` 0 Error（14 Warning 为依赖/清单/图标等低风险项）；`AlarmService` 通知增加 `POST_NOTIFICATIONS` 检查；`AlarmPlayer` 加 `@OptIn(UnstableApi::class)`。
+
 ---
 
 ## 3. 代码地图
@@ -108,7 +118,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 | `util/Constants.kt` | 所有常量：同步档位/抖动/缓存条数/空音频/ACTION/通知 id/资源版本号等（改动版本号须同步 `app/build.gradle.kts`） |
 | `util/TimeUtils.kt` | 本地日期、`nextDailyAt`、`contentDate/contentDateLabel`、`nextSyncAt`（无抖动基准）、`syncFireAt/nextSyncFire` |
 | `app/src/main/assets/empty_30s.wav` | 空音频占位（8kHz/16bit/单声道/30s，480,044B；由 Python `wave` 生成；环境无 ffmpeg） |
-| `app/src/test/` | 7 个测试类 102 条：SelectionPolicy / TimeUtils / Constants / DouyinFeedMapper / RssFeedParser / BloggerValidator / TodayContentEvaluator |
+| `app/src/test/` | 7 个测试类 106 条：SelectionPolicy / TimeUtils / Constants / DouyinFeedMapper / RssFeedParser / BloggerValidator / TodayContentEvaluator |
 
 ---
 
@@ -157,21 +167,29 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 - 手动「立即同步」（WebView 直抓）：下载 `12月22日.mp4`(4.1MB)/`12月21日.mp4`/`12月20日.mp4`；日志 `同步结束 ok=true 可用=3 显示=12月22日.mp4`；主屏显示「成功 12月22日.mp4」「今日内容 已就绪 · 12月22日.mp4」。
 - 通知跳转：`adb shell am start -n com.goodmorning.alarm/.MainActivity --ez open_web_probe true` 实测直达 WebView 抓取测试页（已登录，cookie 6241 字符）。
 - 单测 102/0/0；版本号 2.3.0 已同步 `Constants.APP_VERSION` 与 `app/build.gradle.kts`。
+- **2.3.1（2026-12-22 晚）构建验证**：单测 **106/106**（新增 4 条）；`lintDebug` **0 Error / 14 Warning**；`assembleDebug` 成功（68,096,143B）；版本 `2.3.1 / versionCode 20301`。当晚手机未连接，以下真机验收待执行。
 
 ## 6. 尚未验证 / 待办（接手优先看）
-1. **首次真实 Doze 夜**：`2026-12-23 00:15` 与 `02:55` 两档为 2.3.0 首次息屏自动运行，次日看 `gma-2026-12-23.log` 确认：准点触发、只下载 1 条（`12月23日.mp4`）、03:00 比对/跳过、08:30 响铃。
-2. **失败通知实机触发**：逻辑已编译接通，尚未真的制造失败验证通知样式与点击；可在测试机清登录态后手动把系统时间调到 00:1x 或用调试广播验证。
-3. **手动同步把缓存从 3 条裁成 1 条**：逻辑由 `CACHE_KEEP_COUNT=1` + `CacheCleaner` 保证（单测 Constants 覆盖），真机 UI 点击因当时 adb 掉线未复测；等 00:15 或手动点「立即同步」观察主屏显示「已缓存 1 条视频」。
-4. 可选优化（未做，用户明确暂缓）：03:00 失败后再补抓一次；副音频单轮时长 < 主音频时长时主音频会被反复打断（已知边界，暂不改）；`ARCHITECTURE.md`/`PRD.md`/`MAINTENANCE.md` 内容仍停留在 2.2.x 时代，读时以本文为准。
+1. **首次真实 Doze 夜**：`2026-12-23 00:15` 与 `02:55` 两档为首次息屏自动运行，次日看 `gma-2026-12-23.log` 确认：准点触发、只下载 1 条（`12月23日.mp4`）、03:00 比对/跳过、08:30 响铃；据此决定两档是否从 `setExactAndAllowWhileIdle` 升级 `setAlarmClock`。
+2. **2.3.1 真机验收清单**（手机连上后按 `MODIFICATION-PLAN-V2.3.md` §验收标准）：
+   - 清缓存 + 关副音频 → 测试响铃 → 系统铃声持续 >15s，**不再 8s 切蜂鸣**（看门狗日志不再出现「起播看门狗触发」）；
+   - 正常响铃开始后立刻强杀进程 → `dumpsys alarm` 仍见次日 `ACTION_RING`；
+   - 断网点「立即同步」→ 数秒内快速返回 `NETWORK:`（不再卡满 30s），UI 显示 `失败 MM-dd HH:mm`；
+   - 联网恢复同步成功 → 旧「今日视频同步失败」通知自动清除，缓存裁到 1 条；
+   - 换博主后打开「WebView 抓取测试」→ 首次直接加载新博主主页。
+3. **失败通知实机触发**：逻辑已接通但未真正制造失败验证样式/点击；可清登录态 → 手动同步验证。
+4. **手动同步把缓存从 3 条裁成 1 条**：逻辑由 `CACHE_KEEP_COUNT=1` + `CacheCleaner` 保证，真机点击未复测（等 00:15 或点「立即同步」看主屏「已缓存 1 条视频」）。
+5. 明确暂缓：03:00 失败后再补抓一次；副音频单轮时长 < 主音频时长时主音频被反复打断（已知边界）；`ARCHITECTURE.md`/`PRD.md`/`MAINTENANCE.md` 仍停留在 2.2.x 时代（以本文为准）。
 
 ## 7. 安全与仓库卫生
 - **绝不提交**：`goodmorning-alarm/dyproxy/.env`（Cookie/密钥）、`douyin_cookie_new.env`、`local.properties`、任何抓包 Cookie 文件、个人 VM 密码。`.gitignore` 已排除前两类与 local.properties；提交前用 `git status` 确认。
 - 仓库里**没有**任何线上可用 Cookie；新接手者自备抖音**专用小号**在 App 内登录即可。
 - 历史文档/日志中的 IP 已脱敏为 `<旧云服务器IP>` 等；旧 dyproxy VM（本地 VMware）与旧云服务器已到期/不再使用，如需旧方案按 `dyproxy/README.md`、`DEPLOY.md` 重新部署，`.env.example` 有模板。
-- 交接附件（含 `app-debug-2.3.0.apk`、手机运行日志样本、界面截图，**不含任何 Cookie/env/密钥**）已随仓库保存在 `docs/handoff/Goodmorning-v2.3.0-交接附件.zip`（约 19MB），同目录 `交接附件说明.md` 为清单；原工作区 `handoff/` 留有同一份解包文件。`docs/dev-log/` 保留脱敏后的 2026-12-20 / 2026-12-22 开发日志。
+- 交接附件（含 `app-debug-2.3.1.apk`、手机运行日志样本、界面截图，**不含任何 Cookie/env/密钥**）已随仓库保存在 `docs/handoff/Goodmorning-v2.3.1-交接附件.zip`（约 19MB），同目录 `交接附件说明.md` 为清单；原工作区 `handoff/` 留有同一份解包文件。`docs/dev-log/` 保留脱敏后的 2026-12-20 / 2026-12-22 开发日志。
+- 修复计划与执行记录：`docs/MODIFICATION-PLAN-V2.3.md`（2.3.1 已按计划全部实施，文末附执行结果）。
 
 ## 8. 修改记录去哪看
 - `git log --oneline`：58+ 提交，最近 12 月提交说明含设计动机；`git show <hash>` 看单次改动。
-- `goodmorning-alarm/CHANGELOG.md`：版本级变更（2.3.0 汇总 12-20～12-22 全部改动 + commit hash）。
+- `goodmorning-alarm/CHANGELOG.md`：版本级变更（2.3.0 汇总 12-20～12-22 全部改动 + 2.3.1 修复，均附 commit hash）。
 - `goodmorning-alarm/docs/dev-log/2026-12-20.md`、`2026-12-22.md`：逐小时调试/事故/验证细节（原 `.workbuddy/memory`，已脱敏归档）。
 - `docs/QA-REPORT*.md`：历史上的日志取证与根因分析（R1/R2/R3）。

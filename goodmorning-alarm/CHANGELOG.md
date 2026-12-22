@@ -4,6 +4,35 @@
 
 ---
 
+## 2.3.1 — 2026-12-22 晚 · 按《MODIFICATION-PLAN-V2.3》修复响铃保底/同步稳健性/Lint 清零
+
+> 依据 `docs/MODIFICATION-PLAN-V2.3.md`（批次 1 → 3 → 2）实施；版本 `2.3.0 → 2.3.1`（`versionCode 20301`）。
+> 单测 **106/106**、`lintDebug` **0 Error**（Warning 22 → 14）、`assembleDebug` 成功。
+
+### 批次 1：响铃保底与自续期
+- **看门狗 8 秒误切蜂鸣（1.1）**：`playFallback()` 成功启动系统铃声、`playToneFallback()` 启动蜂鸣时统一置 `fallbackEngaged = true` 并 `cancelWatchdog()`；兜底铃声已在播放时忽略重复兜底（不再二次进入 → 降级 `ToneGenerator`）；无当天内容分支进入兜底时同步把通知刷新为「今日内容未就绪」文案（`fallbackNoToday()`）。
+- **次日每日闹钟「响铃开始即续期」（1.2 / R3 P0-3）**：`selectAndPlay()` 读完设置、起播前即调用 `alarmScheduler.scheduleNextDaily(...)`（与 `handleStop` 内续期幂等；`nextDailyAt` 严格未来会排到次日）；`handleStop()` 的收尾读设置改用带超时的 `readSettingsOrLast()`，`fadeOutThen` 不再被读盘挂起拖住。
+- **看门狗改 `setAlarmClock`（1.3）**：`AlarmScheduler.scheduleWatchdog()` 优先 `setAlarmClock`（正常起播后立即撤掉，仅短暂闪现图标）→ 失败回退 `setExactAndAllowWhileIdle` → `setAndAllowWhileIdle`；避开 R3 中深度 Doze 迟到 15~28 分钟。
+- 定时同步两档（00:10±5 / 03:00±5）**暂保持** `setExactAndAllowWhileIdle`，按计划等 `2026-12-23` 首次整夜真机日志再决定是否升级。
+
+### 批次 2：同步与抓取稳健性
+- **WebViewFeedFetcher（2.1）**：`pending` 加 `@Volatile`；补齐 `onReceivedError`（仅主文档 → 立即失败并 `stopLoading`，不再白等 30s）与 `onRenderProcessGone`（销毁并置空单例 WebView、立即失败、返回 `true` 防崩溃，下次自动重建）；`onBridgeFeed` 先经 `DouyinFeedMapper.isUsableFeedResponse()` 过滤（仅当 JSON 对象、`status_code` 为 0/缺失、`aweme_list` 非空才接受），忽略前置空/无效响应，日志带 `status_code`（`peekStatusCode`）；超时与成功后统一 `stopLoading`。
+- **下载超时与 `.part` 清理（2.2）**：`Http.downloadClient` 增 `callTimeout(45s)`（`readTimeout` 120→60s）；`VideoDownloader.download()` 改为 `suspend`（OkHttp `enqueue` + `suspendCancellableCoroutine`，协程取消即 `call.cancel()` 并删 `.part`，任何异常都清理 `.part`）。
+- **定时同步任务收口（2.3）**：`SyncScheduler.scheduleNext(context, after)` 支持基准时刻，`AlarmReceiver.handleSync` 到点先续期下一档时传 `now + 60s`（系统提前数秒投递也不会把当前档排回来双跑）；同步任务套 `withTimeoutOrNull(50s)` 总时限，超时发失败提醒并继续 `finally` 收尾（50s 而非 90s：系统后台广播约 60s 上限，留 10s 给续期/放锁/finish）。
+- `SyncEngine` 下载调用适配 suspend 下载器。
+
+### 批次 3：Lint 清零与体验一致性
+- **Lint 10 Error → 0（3.1）**：`AlarmService.notifyRinging()` 统一在 API 33+ 检查 `POST_NOTIFICATIONS` 后 `notify`（清 2 个 `MissingPermission`）；`AlarmPlayer` 类加 `@androidx.annotation.OptIn(UnstableApi::class)`（清 8 个 `UnsafeOptInUsageError`）；顺手清 3 个 `ObsoleteSdkInt`（minSdk 29 下多余的 `SDK_INT >= Q/O` 判断）与 2 个 `ConstantLocale`（`TimeUtils` / `AppLogger` 用 `Locale.US`）。
+- **WebProbeScreen 初始竞态（3.2）**：`targetUrl` 初始为空串，等 `LaunchedEffect` 读出当前博主 `secUid` 后才创建并加载 WebView；换博主后首次打开不再先加载默认博主（`刷新当前页/清除登录态` 行为不变）。
+- **同步状态与通知（3.3）**：新增 `TimeUtils.syncDisplayValue(ok, newestContentLabel)`——成功显示最新内容文件名、失败显示失败时间（不再出现「失败 12月21日.mp4」）；`SyncEngine` 失败分支 `availableCount` 改为真实可播条数；`SettingsViewModel.syncNow()` 与 `SyncWorker.doWork()` 同步成功且今日内容已就绪时调用 `SyncNotifier.clear()` 清旧提醒。
+
+### 测试与验证
+- 新增单测 4 条（共 **106**）：`TimeUtilsTest`（`syncDisplayValue`、提前投递 +60s 缓冲跳过当前档）；`DouyinFeedMapperTest`（`isUsableFeedResponse`、`peekStatusCode`）。
+- 真机验收清单（计划书 §验收标准）待手机连接后执行：清缓存+关副音频响铃 15s 不切蜂鸣；响铃开始强杀仍见次日 `ACTION_RING`；断网快速失败；成功清通知；切博主 WebProbe 首载正确；整夜 `00:10±5` / `03:00±5` 真机日志。
+- 文档：`docs/MODIFICATION-PLAN-V2.3.md` 随仓库入库（末尾附执行结果）；`docs/HANDOFF.md` 更新到 2.3.1。
+
+---
+
 ## 2.3.0 — 2026-12-22 · 无服务器 WebView 直抓 + 两档精确闹钟同步 + 响铃不联网（交接基线）
 
 > 覆盖 2026-12-20 ~ 12-22 全部改动（`b387f55` … `358b495`）；完整决策与验证记录见 `docs/dev-log/2026-12-20.md`、`docs/dev-log/2026-12-22.md`，接手先读 `docs/HANDOFF.md`。

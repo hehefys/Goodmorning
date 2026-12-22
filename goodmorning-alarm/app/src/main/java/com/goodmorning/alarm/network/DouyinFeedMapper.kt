@@ -24,6 +24,27 @@ object DouyinFeedMapper {
 
     private val json = Json { ignoreUnknownKeys = true }
 
+    /**
+     * WebView JS 桥收到响应时的轻量可用性判断（不抛异常）：
+     * 仅当根为 JSON 对象、status_code 缺失或为 0、且 `aweme_list` 为非空数组时返回 true。
+     * 用于跳过页面前置的空/无效响应，避免提前消费掉 pending（真正解析仍在 [toVideoItems]）。
+     */
+    fun isUsableFeedResponse(raw: String): Boolean {
+        val root = runCatching { json.parseToJsonElement(raw) }.getOrNull() as? JsonObject
+            ?: return false
+        val status = root.str("status_code")
+        if (status != null && status != "0") return false
+        val list = root["aweme_list"] as? JsonArray ?: return false
+        return list.isNotEmpty()
+    }
+
+    /** 取响应里的 status_code（无效 JSON 返回 "unparsable"，缺省返回 "null"）—— 仅用于安全日志 */
+    fun peekStatusCode(raw: String): String {
+        val root = runCatching { json.parseToJsonElement(raw) }.getOrNull() as? JsonObject
+            ?: return "unparsable"
+        return root.str("status_code") ?: "null"
+    }
+
     fun toVideoItems(raw: String, expectedSecUid: String): List<VideoItem> {
         val root = runCatching { json.parseToJsonElement(raw) }.getOrNull() as? JsonObject
             ?: throw FeedException("响应根节点不是 JSON 对象")

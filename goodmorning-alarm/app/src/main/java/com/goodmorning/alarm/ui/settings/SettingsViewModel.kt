@@ -14,6 +14,7 @@ import com.goodmorning.alarm.data.repo.TodayContentState
 import com.goodmorning.alarm.data.repo.VideoRepository
 import com.goodmorning.alarm.sync.SyncEngine
 import com.goodmorning.alarm.sync.SyncError
+import com.goodmorning.alarm.sync.SyncNotifier
 import com.goodmorning.alarm.util.Constants
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -301,7 +302,11 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             syncing.value = true
             try {
-                withContext(Dispatchers.IO) { syncEngine.sync() }
+                val result = withContext(Dispatchers.IO) { syncEngine.sync() }
+                // 同步成功且今日内容已就绪 → 顺手清掉之前的「失败/未就绪」提醒通知
+                if (result.ok && withContext(Dispatchers.IO) { syncEngine.hasTodayContent() }) {
+                    SyncNotifier.clear(getApplication())
+                }
                 refreshCacheBytes()
             } finally {
                 syncing.value = false
