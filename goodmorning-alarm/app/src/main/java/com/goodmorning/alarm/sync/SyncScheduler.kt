@@ -7,6 +7,7 @@ import android.content.Intent
 import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
+import com.goodmorning.alarm.MainActivity
 import com.goodmorning.alarm.alarm.AlarmReceiver
 import com.goodmorning.alarm.alarm.AlarmScheduler
 import com.goodmorning.alarm.util.AppLogger
@@ -18,10 +19,13 @@ import com.goodmorning.alarm.util.TimeUtils
  * 每档实际触发时刻带 ±5 分钟确定性抖动（00:05~00:15 / 02:55~03:05，每天不同）。
  * 每档只下载并保留最新 1 条（见 [Constants.CACHE_KEEP_COUNT]）。
  *
- * 用 AlarmManager 精确闹钟（[AlarmManager.setExactAndAllowWhileIdle]）而不是 WorkManager：
- * 2026-12-22 实测 WorkManager 在 Doze 下会被推迟到设备醒来才跑（05:30 档拖到 08:30），
- * 两档同步必须准点在凌晨完成，白天闹钟响铃时才不用联网检测。
- * 无精确闹钟权限时降级为 `setAndAllowWhileIdle`（可能被推迟，但不丢）。
+ * 调度通道：**AlarmManager.setAlarmClock**（与每日闹钟同通道），失败再降级
+ * setExactAndAllowWhileIdle → setAndAllowWhileIdle。
+ * - 2026-12-22 实测 WorkManager 在 Doze 下被推迟到设备醒来才跑（05:30 档拖到 08:30）；
+ * - 2026-12-23 整夜实测 `setExactAndAllowWhileIdle` 也不可靠：03:00 档（02:55）被深度 Doze
+ *   拖到 08:30 才触发（与每日闹钟同时醒来）——若 00:15 失败，03:00 兜底就形同虚设；
+ * - 改用 setAlarmClock 后 Doze 下准点唤醒（主每日闹钟本身已用 setAlarmClock，状态栏闹钟图标
+ *   原本就常驻，不增加额外可见变化；每日报时 08:30/09:30 不受影响）。
  *
  * 每次到点执行完，由接收器调用 [scheduleNext] 续期下一档（同一 PendingIntent 覆盖旧闹钟，幂等）。
  * 进程启动自检、开机/改时间（BootReceiver）、响铃收尾都会调用 [scheduleNext] 补调度。
@@ -59,6 +63,23 @@ object SyncScheduler {
         val pi = syncPendingIntent(appContext, slot)
 
         if (AlarmScheduler(appContext).canScheduleExact()) {
+            // 首选 setAlarmClock：与每日闹钟同通道，Doze 下准点唤醒（2026-12-23 实测
+            // setExactAndAllowWhileIdle 的 03:00 档被拖到 08:30，改用本通道）
+            runCatching {
+                manager.setAlarmClock(
+                    AlarmManager.AlarmClockInfo(nextAt, alarmInfoPendingIntent(appContext)), pi
+                )
+            }.onSuccess {
+                AppLogger.i(
+                    TAG,
+                    "已调度下一次同步：${TimeUtils.formatShort(nextAt)}" +
+                        "（${slotName(slot)}，±${Constants.SYNC_JITTER_MINUTES} 分钟抖动，" +
+                        "setAlarmClock）"
+                )
+                return true
+            }.onFailure { e ->
+                AppLogger.w(TAG, "定时同步 setAlarmClock 失败，降级 setExactAndAllowWhileIdle", e)
+            }
             runCatching {
                 manager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, nextAt, pi)
             }.onSuccess {
@@ -107,6 +128,19 @@ object SyncScheduler {
             request
         )
         AppLogger.i(TAG, "手动触发立即同步")
+    }
+
+    /** setAlarmClock 的「展示闹钟」意图：状态栏闹钟图标点击时打开主页（与每日闹钟同一个） */
+    private fun alarmInfoPendingIntent(context: Context): PendingIntent {
+        val intent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        return PendingIntent.getActivity(
+            context,
+            Constants.REQUEST_CODE_ALARM_INFO,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
     }
 
     /** 到点广播意图：档位写入 extra，接收器据此决定「直接抓」还是「比对再抓」 */
