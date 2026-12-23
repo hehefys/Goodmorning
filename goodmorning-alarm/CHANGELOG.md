@@ -21,6 +21,7 @@
 ### 验证
 - 装机 2.3.2 后启动自检：日志 `已调度下一次同步：12-24 00:05（00:10 直接抓，±5 分钟抖动，setAlarmClock）`；
   `dumpsys alarm` 中 SYNC 闹钟 `origWhen=2026-12-24 00:05:00`、`window=0`、`flags=0x3`（与 setAlarmClock 每日闹钟一致）。
+- 代码与文档提交：`08fd063`（`SyncScheduler.kt`、`Constants.kt`、`app/build.gradle.kts`、`CHANGELOG.md`、`HANDOFF.md`、`README.md`、`使用说明书.md`）。
 - 待 12-24 凌晨真机确认：`00:05`、`02:56`（+ 抖动）两档在深度 Doze 下准点触发（setAlarmClock 通道）。
 
 ---
